@@ -162,7 +162,8 @@ function checkContextDeny(rule, source, offset, len) {
 // Regex matches arrive in source order. Advance one tokenizer per rule and file,
 // only as far as the last candidate. Comments are gaps between tokens.
 function createPhoneOperatorCheck(source, meta) {
-  const script = [meta.originalUrl, meta.url].some(url => /\.[cm]?jsx?(?:[?#]|$)/i.test(url || ''))
+  const script = (['script', 'jsonp', 'collected-inline'].includes(meta.kind) ||
+    [meta.originalUrl, meta.url].some(url => /\.[cm]?jsx?(?:[?#]|$)/i.test(url || '')))
     && !/^\s*</.test(source);
   let tokenizer, token, unavailable = !script || !self.acorn;
   return (offset, grouped = false) => {
@@ -180,7 +181,8 @@ function createPhoneOperatorCheck(source, meta) {
     const left = source.slice(Math.max(0, offset - 96), offset);
     const right = source.slice(offset, offset + 48);
     if (grouped) return /(?:^|[=+*/(])\s*$/.test(left) && /^\d{3}-\d{4}-\d{4}\s*[;)+*/]/.test(right);
-    return /\[[\w$]+\]\s*$/.test(left) && /^\+\d+\s*(?:[+*/|&^;,)]|<\/script\b|$)/i.test(right);
+    return /(?:\[[\w$]+\]|\b[\w$]+\.[\w$]+)\s*$/.test(left) &&
+      /^\+\d+\s*(?:[+*/|&^;,)]|<\/script\b|$)/i.test(right);
   };
 }
 
@@ -220,6 +222,12 @@ function analyzeSource(source, meta = {}) {
       const captured = m[1] !== undefined ? m[1] : matched;
       const start = m.index;
       const end = start + matched.length;
+      if (mainlandPhone || rule.id === 'bank-card') {
+        // A candidate can be the integer or fractional part of a coefficient.
+        // Require a digit across the dot so sentence-ending punctuation is safe.
+        if ((source[start - 1] === '.' && /\d/.test(source.charAt(start - 2))) ||
+            (source[end] === '.' && /\d/.test(source.charAt(end + 1)))) continue;
+      }
       if (isPhoneOperator) {
         if (!mainlandPhone && isPhoneOperator(start)) continue;
         if (mainlandPhone && captured.length > 11 && isPhoneOperator(start, true)) continue;

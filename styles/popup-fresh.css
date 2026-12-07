@@ -28,6 +28,75 @@ body.aegis-fresh .action-group .primary-actions button { min-height: 58px; paddi
 body.aegis-fresh .nav-icon { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 body.aegis-fresh .action-group .assist-actions button { min-height: 32px; padding: 6px 3px; display: flex; align-items: center; justify-content: center; gap: 5px; font-size: 11px; border-color: transparent !important; background: #fff !important; }
 body.aegis-fresh .assist-actions .nav-icon { width: 13px; height: 13px; opacity: .85; }
+body.aegis-fresh .action-row.assist-actions { grid-template-columns: repeat(7,minmax(0,1fr)); }
+#proxyForm { display: grid; grid-template-columns: minmax(94px, 1fr) minmax(0, 3.6fr); gap: 14px 12px; align-items: end; }
+#proxyForm .assist-card-head, #proxyForm .assist-inline-actions, #proxyMessage { grid-column: 1 / -1; margin: 0; }
+#proxyForm label { display: grid; gap: 5px; min-width: 0; color: #516078; font-size: 12px; }
+#proxyForm .proxy-choice { min-width: 0; margin: 0; padding: 0; border: 0; }
+#proxyForm .proxy-choice legend { padding: 0; margin-bottom: 5px; font-size: 12px; color: #516078; }
+#proxyForm .proxy-choice div { display: flex; gap: 3px; padding: 3px; border-radius: 8px; background: #f1f4fa; }
+#proxyForm .proxy-choice button { flex: 1; min-width: 0; padding: 3px 5px; height: 28px; border: 0; border-radius: 5px; background: transparent; color: #516078; white-space: nowrap; }
+#proxyForm .proxy-choice button[aria-pressed="true"] { background: #356df3 !important; border-color: #356df3 !important; color: #fff !important; font-weight: 600 !important; }
+#proxyForm .proxy-choice button[hidden] { display: none; }
+#proxyLibrary { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; margin: 0; padding: 0; border: 0; min-width: 0; }
+#proxyLibrary label, #proxyLibrary button { flex: none; white-space: nowrap; }
+#proxyLibrary :is(input, select) { flex: 1 1 0; }
+#proxyLibrary button { width: auto; height: 34px; padding-inline: 10px; }
+#proxyLibrary[hidden], #proxyLibrary button[hidden] { display: none; }
+#proxyForm:has(#proxyToolField[hidden]) { grid-template-columns: 1fr; }
+#proxyForm #proxyToolField[hidden] { display: none; }
+#proxyForm:has(#proxyToolField:not([hidden])) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+#proxyForm:has(#proxyToolField:not([hidden])) #proxyCustom { grid-column: 1 / -1; }
+#proxyCustom { display: grid; grid-template-columns: minmax(76px, 1fr) minmax(120px, 2fr) minmax(72px, .85fr); gap: 12px; align-items: end; min-width: 0; margin: 0; padding: 0; border: 0; }
+#proxyForm input, #proxyForm select { width: 100%; min-width: 0; height: 34px; margin: 0; box-sizing: border-box; }
+#proxyForm select { color-scheme: light; white-space: nowrap; }
+#proxyForm #proxyScheme[disabled] { appearance: none; }
+#proxyForm #proxyScheme[disabled]::picker-icon { display: none; }
+#proxyForm option { background: #fff; color: #24324a; }
+#proxyForm select:focus-visible { outline: 2px solid #596fd8 !important; outline-offset: 0; }
+@supports (appearance: base-select) and selector(::picker(select)) {
+  #proxyForm select, #proxyForm select::picker(select) { appearance: base-select; }
+  #proxyForm select { align-items: center; }
+  #proxyForm select::picker(select) {
+    margin-block: 4px;
+    padding: 4px;
+    border: 1px solid #dbe2ed;
+    border-radius: 10px;
+    background: #fff;
+    box-shadow: 0 6px 18px rgb(28 45 74 / 12%);
+  }
+  #proxyForm option { min-height: 29px; padding: 4px 8px; border-radius: 6px; font: inherit; }
+  #proxyForm option:checked { background: #edf1ff; color: #354bb2; }
+  #proxyForm option:is(:hover, :focus-visible) { background: #e2e9fe; color: #253c9c; }
+  #proxyForm option::checkmark { order: 1; margin-inline-start: auto; }
+}
+#proxyForm .assist-inline-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+#proxyForm .assist-inline-actions button { flex: none; width: auto; padding-inline: 14px; }
+#proxyMessage { color: #98460e; font-size: 12px; }
+#proxyMessage:empty { display: none; }
+#proxyAuthRow { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 10px; align-items: end; }
+#proxyAuthRow [hidden] { display: none; }
+#proxyAuthHint { grid-column: 1 / -1; }
+#proxySwitch .proxy-light { display: none; stroke: none; fill: #098458; }
+#proxySwitch[data-proxy-active] .proxy-light { display: inline; }
+body.aegis-fresh #proxySwitch[data-proxy-active] {
+  background: #e1f5eb !important;
+  border-color: #9bd6ba !important;
+  color: #126246 !important;
+}
+body.aegis-fresh #proxySwitch[data-proxy-active].active {
+  background: #127451 !important;
+  border-color: #106949 !important;
+  color: white !important;
+  box-shadow: none !important;
+}
+#proxySwitch.active .proxy-light { fill: #91f7bc; }
+body.aegis-fresh #proxyState:not([data-tone="active"]) { color: #536178 !important; background: #f1f4f8 !important; }
+body.aegis-fresh #proxyState[data-tone="warning"] { color: #854413 !important; background: #fff4de !important; }
+@media (max-width: 510px) {
+  #proxyForm { grid-template-columns: 1fr; }
+  #proxyCustom { grid-template-columns: 1fr 1.7fr 1fr; gap: 8px; }
+}
 body.aegis-fresh .action-group .action-row button:hover { background: #edf3ff !important; color: #2555c5 !important; }
 body.aegis-fresh .action-group .action-row button.active, body.aegis-fresh button.primary, body.aegis-fresh #charsetApply:not(:disabled) { color: #fff !important; background: #356df3 !important; border-color: #356df3 !important; box-shadow: inset 0 1px 0 #ffffff26, 0 4px 10px #356df32b !important; }
 body.aegis-fresh .action-group .action-row button.active:hover, body.aegis-fresh button.primary:hover { background: #285ddc !important; }
@@ -96,10 +165,14 @@ body.aegis-fresh .sniff-summary { padding: 0 16px 14px; gap: 10px; }
 body.aegis-fresh .sniff-stat { padding: 9px 11px; display: flex; align-items: center; justify-content: space-between; border: 1px solid #edf1f7 !important; border-radius: 9px; background: #f8faff !important; box-shadow: none !important; }
 body.aegis-fresh .sniff-stat strong { color: #2555c5 !important; font-size: 20px; line-height: 1.1; font-variant-numeric: tabular-nums; }
 body.aegis-fresh .sniff-stat span { font-size: 10px; }
-body.aegis-fresh .sniff-results { gap: 16px 12px !important; padding: 3px 16px 16px !important; }
+body.aegis-fresh .sniff-results { grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr)) !important; grid-auto-flow: row dense; gap: 10px 12px !important; padding: 3px 16px 12px !important; }
+body.aegis-fresh .sniff-category { gap: 4px !important; }
+body.aegis-fresh .sniff-category:has(.sniff-techs > :nth-child(3)), body.aegis-fresh .sniff-results > .empty { grid-column: 1 / -1; }
+body.aegis-fresh .sniff-techs { grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr)) !important; align-items: start; gap: 5px 8px !important; }
+body.aegis-fresh .sniff-tech-row { gap: 3px !important; }
 body.aegis-fresh .sniff-category h3 { display: flex; align-items: center; gap: 6px; font-size: 11px; color: #5e6d84 !important; font-weight: 500 !important; }
 body.aegis-fresh .sniff-category h3::before { content: ''; width: 3px; height: 10px; border-radius: 3px; background: #a6bdec; flex: 0 0 auto; }
-body.aegis-fresh .sniff-tech { min-height: 35px !important; padding: 0 10px !important; border: 1px solid #e8edf5 !important; border-radius: 8px; background: #fff !important; box-shadow: none !important; text-align: left !important; }
+body.aegis-fresh .sniff-tech { min-height: 30px !important; padding: 0 8px !important; border: 1px solid #e8edf5 !important; border-radius: 8px; background: #fff !important; box-shadow: none !important; text-align: left !important; }
 body.aegis-fresh .sniff-tech b { font-size: 12px; font-weight: 500 !important; }
 body.aegis-fresh .sniff-tech span { color: #087b68 !important; background: #eaf8f2 !important; border-radius: 5px; padding: 2px 5px; font-size: 10px; }
 body.aegis-fresh .sniff-tech em { background: #f3f6fb !important; color: #5e6d84 !important; border-radius: 5px; padding: 2px 5px; font-size: 10px; font-variant-numeric: tabular-nums; }

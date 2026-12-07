@@ -1097,6 +1097,8 @@ const RULES = [
     validate(ctx) {
       const mail = String(ctx.captured || '').toLowerCase();
       const host = mail.split('@')[1] || '';
+      // Retina image names such as icon@2x.png also match the email pattern.
+      if (/^\d+(?:\.\d+)?x\.(?:png|jpe?g|gif|webp|avif|svg|ico|bmp|tiff?)$/.test(host)) return { drop: true };
       if (isDocumentationDomain(host)) return { drop: true };
       if (/^(?:support|service|help|admin|noreply|no-reply|info|contact)@/i.test(mail)) {
         return { confidence: 'suspected', evidence: '通用联系邮箱，需人工确认是否敏感' };

@@ -4,6 +4,7 @@
 const __pageBootHintsBackground = Object.freeze({ cache: 'panel:V2.2.7:7e3d86f67764:99adf0bf9fce', sync: '30d9325267eb756a', mode: 'external-auth-required' });
 const __runtimeResourceProfileBackground = 'flagqaz/AegisScope:99adf0bf9fce110c:background';
 importScripts('modules/ua-profiles.js', 'modules/charset-profiles.js', 'modules/charset-service.js');
+importScripts('modules/proxy-credentials.js', 'modules/proxy-auth.js');
 
 const tabScripts = new Map();
 const tabObservations = new Map();

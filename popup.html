@@ -31,7 +31,7 @@
         </div>
         <div class="title-stats">
           <button id="versionBadge" class="version" title="检查更新">
-            <span>V2.3.8</span>
+            <span>V2.3.9</span>
             <i id="updateDot" class="update-dot" hidden></i>
           </button>
           <span id="count" class="badge">0</span>
@@ -65,6 +65,7 @@
             <button id="webrtcGuard" title="限制 WebRTC 直连 UDP，降低真实 IP 泄漏风险"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 6v6c0 5 8 9 8 9s8-4 8-9V6zM8 12l3 3 5-6"/></svg>WebRTC</button>
             <button id="uaSwitch" title="为当前标签页修改请求 User-Agent"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18v16H3zM11 10a2 2 0 1 0-4 0 2 2 0 0 0 4 0M5 17c0-5 8-5 8 0M16 9h2m-2 4h2"/></svg>UA 修改</button>
             <button id="charsetSwitch" title="为当前标签页修改页面编码"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h11M8 2v3M5 5c0 6 6 9 6 9M12 5c0 6-6 10-9 10M14 21l4-12 4 12M16 17h4"/></svg>编码修改</button>
+            <button id="proxySwitch" title="配置浏览器代理"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h6v6H3zM15 14h6v6h-6zM6 10v7h9M9 7h9v7"/><circle class="proxy-light" cx="18" cy="7" r="4.5"/></svg>浏览器代理</button>
             <button id="clear" class="danger" title="清空当前标签页插件记录"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"/></svg>清空记录</button>
           </div>
         </section>
@@ -101,6 +102,46 @@
           <button id="copyUnlockDisable">关闭解除复制</button>
         </div>
       </section>
+    </section>
+
+    <section id="proxyPanel" class="assist-panel" hidden>
+      <div class="assist-head">
+        <div><strong>浏览器代理</strong><span>应用后对当前浏览器配置的普通窗口生效。</span></div>
+        <button id="proxyClose">关闭</button>
+      </div>
+      <form id="proxyForm" class="assist-card">
+        <div class="assist-card-head"><span>当前代理</span><b id="proxyState">读取中</b></div>
+        <fieldset class="proxy-choice" id="proxyGroup"><legend>代理方案</legend>
+          <div><button type="button" value="intercept" aria-pressed="false">抓包工具</button><button type="button" value="client" aria-pressed="false">代理客户端</button><button type="button" value="custom" aria-pressed="false">自定义</button></div>
+        </fieldset>
+        <fieldset class="proxy-choice" id="proxyToolField"><legend>代理工具</legend>
+          <div><button type="button" value="burp" aria-pressed="false">Burp</button><button type="button" value="yakit" aria-pressed="false">Yakit</button><button type="button" value="clash" aria-pressed="false">Clash</button><button type="button" value="shadowrocket" aria-pressed="false">Shadowrocket</button></div>
+        </fieldset>
+        <fieldset id="proxyLibrary" hidden aria-label="自定义方案管理">
+          <label for="proxySaved">使用配置 <small id="proxyCount">已保存 0 / 5</small></label>
+          <select id="proxySaved"><option value="">临时配置</option></select>
+          <label for="proxyName">方案名称</label>
+          <input id="proxyName" maxlength="60" placeholder="保存时填写">
+          <button type="button" id="proxySave">保存方案</button>
+          <button type="button" id="proxyDelete" hidden>删除</button>
+        </fieldset>
+        <fieldset id="proxyCustom" aria-label="连接设置" disabled>
+          <label>协议<select id="proxyScheme"><option value="http">HTTP</option><option value="https">HTTPS</option><option value="socks4">SOCKS4</option><option value="socks5">SOCKS5</option></select></label>
+          <label>主机<input type="text" id="proxyHost" placeholder="IP 或主机名" required></label>
+          <label>端口<input id="proxyPort" type="number" min="1" max="65535" required></label>
+        </fieldset>
+        <div id="proxyAuthRow">
+          <label id="proxyAuthMode">代理认证<select id="proxyAuthChoice"><option value="browser">浏览器默认</option><option value="password">账号密码（Basic / Digest）</option></select></label>
+          <label id="proxyUserField" hidden>账号<input id="proxyUser" type="text" autocomplete="off"></label>
+          <label id="proxyPassField" hidden><span id="proxyPassLabel">密码（启用期间记住）</span><input id="proxyPass" type="password" autocomplete="off"></label>
+          <small id="proxyAuthHint" hidden>浏览器的 SOCKS 代理只支持免认证连接。</small>
+        </div>
+        <div class="assist-inline-actions">
+          <button class="primary" id="proxyApply" disabled>应用代理</button>
+          <button type="button" id="proxyClear" disabled>恢复原代理设置</button>
+        </div>
+        <span id="proxyMessage" role="status"></span>
+      </form>
     </section>
 
     <section id="webrtcPanel" class="assist-panel" hidden>
@@ -280,7 +321,7 @@
       <div class="mark mini" aria-hidden="true"><img src="icons/icon48.png" alt=""></div>
       <div>
         <strong>玄镜 AegisScope 使用许可与免责声明</strong>
-        <span>V2.3.8</span>
+        <span>V2.3.9</span>
       </div>
     </div>
     <div class="terms-body">
@@ -333,7 +374,7 @@
     <div class="update-body">
       <div class="update-version-row">
         <span>当前版本</span>
-        <b id="currentVersionText">V2.3.8</b>
+        <b id="currentVersionText">V2.3.9</b>
       </div>
       <div class="update-version-row">
         <span>最新版本</span>
@@ -379,6 +420,8 @@
   <script src="scripts/lib/sniff-engine.js"></script>
   <script src="scripts/lib/react-inspect.js"></script>
   <script src="scripts/lib/zip.js"></script>
+  <script src="scripts/modules/proxy-credentials.js"></script>
+  <script src="scripts/modules/browser-proxy.js"></script>
   <script src="scripts/popup.js"></script>
 </body>
 </html>

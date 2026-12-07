@@ -19,6 +19,8 @@ const els = {
   copyUnlock: document.getElementById('copyUnlock'),
   webrtcGuard: document.getElementById('webrtcGuard'),
   uaSwitch: document.getElementById('uaSwitch'),
+  proxySwitch: document.getElementById('proxySwitch'),
+  proxyPanel: document.getElementById('proxyPanel'),
   charsetSwitch: document.getElementById('charsetSwitch'),
   clear: document.getElementById('clear'),
   rowTpl: document.getElementById('row-tpl'),
@@ -400,6 +402,12 @@ async function init() {
       });
     });
   });
+  els.proxySwitch.addEventListener('click', () => {
+    openAssistPanel('proxy');
+    setStatus('浏览器代理设置');
+    browserProxyPanel.open();
+  });
+  document.getElementById('proxyClose').addEventListener('click', closeAssistPanels);
   els.charsetSwitch.addEventListener('click', () => {
     runUiActionOnce('assist-charset', () => {
       openAssistPanel('charset');
@@ -504,6 +512,7 @@ function setActiveActionButton(activeButton) {
     els.webrtcGuard,
     els.uaSwitch,
     els.charsetSwitch,
+    els.proxySwitch,
     els.clear
   ].forEach((button) => {
     if (button) button.classList.toggle('active', button === activeButton);
@@ -575,12 +584,14 @@ function openAssistPanel(section) {
     copy: els.copyUnlock,
     webrtc: els.webrtcGuard,
     ua: els.uaSwitch,
+    proxy: els.proxySwitch,
     charset: els.charsetSwitch
   };
   const panelMap = {
     copy: els.copyPanel,
     webrtc: els.webrtcPanel,
     ua: els.uaPanel,
+    proxy: els.proxyPanel,
     charset: els.charsetPanel
   };
   const statusMap = {
@@ -612,7 +623,7 @@ function openAssistPanel(section) {
 }
 
 function hideAssistPanels() {
-  [els.copyPanel, els.webrtcPanel, els.uaPanel, els.charsetPanel].forEach((panel) => {
+  [els.copyPanel, els.webrtcPanel, els.uaPanel, els.charsetPanel, els.proxyPanel].forEach((panel) => {
     if (panel) panel.hidden = true;
   });
 }

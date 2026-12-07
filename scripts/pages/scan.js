@@ -254,7 +254,7 @@ async function processScanItem(item, enqueue, session = scanSession) {
   const truncated = !!(item.truncated || read.truncated);
   if (truncated) issue(item.url, `内容被截断，本文件仅扫描 ${formatBytes(read.bytes)}；可使用扩展扫描`, 'truncated');
   if (read.decodeWarning) issue(item.url, read.decodeWarning, 'encoding');
-  const meta = { url: actualUrl, originalUrl: item.url, analysisLimits: { perRule: session.limits.perRule,
+  const meta = { url: actualUrl, originalUrl: item.url, kind: item.kind, analysisLimits: { perRule: session.limits.perRule,
     findings: Math.max(1, session.limits.findings - session.findings) }, contextSize: 800 };
   const analyzed = await analyzeInWorker(source, meta, session);
   if (analyzed.findings.length > session.limits.findings - session.findings) {
