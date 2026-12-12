@@ -2,6 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="resource-profile" content="flagqaz/AegisScope:99adf0bf9fce110c:38279b8e5561ab7b">
   <title>玄镜 AegisScope 漏洞审计</title>
   <link rel="stylesheet" href="../styles/vuln-scan.css">
@@ -12,7 +13,7 @@
     <div class="brand">
       <div class="mark" aria-hidden="true"><img src="../icons/icon48.png" alt=""></div>
       <div>
-        <h1>玄镜 AegisScope 漏洞审计 <span class="version">V2.3.9</span></h1>
+        <h1>玄镜 AegisScope 漏洞审计 <span class="version">V2.3.10</span></h1>
         <span id="origin" class="origin"></span>
       </div>
     </div>
@@ -24,18 +25,19 @@
       <label>资源深度 <input id="depth" type="number" min="1" max="4" value="2" title="追踪代码依赖和 SourceMap 的层数"></label>
       <label>并发 <input id="concurrency" type="number" min="1" max="8" value="4"></label>
       <label class="check"><input id="apiTest" type="checkbox" checked> API 探测</label>
-      <button id="start" class="primary">开始漏扫</button>
+      <button id="start" class="primary">开始审计</button>
       <button id="stop">停止</button>
       <button id="exportJson">导出 JSON</button>
       <button id="exportMd">导出 Markdown</button>
     </div>
   </header>
 
+  <div id="progress" role="status" aria-live="polite">正在读取目标页面…</div>
   <section class="summary">
     <div class="card score">
       <div class="label">风险等级</div>
       <div class="value" id="riskLevel">待扫描</div>
-      <div class="sub" id="riskScore">score 0</div>
+      <div class="sub" id="riskScore">风险分 0</div>
     </div>
     <div class="card">
       <div class="label">代码文件</div>
@@ -43,21 +45,28 @@
       <div class="sub" id="codeSize">0 KB</div>
     </div>
     <div class="card">
-      <div class="label">接口资产</div>
+      <div class="label">接口候选地址</div>
       <div class="value" id="apiCount">0</div>
-      <div class="sub" id="apiTested">0 tested</div>
+      <div class="sub" id="apiTested">0 个接口有测试记录</div>
     </div>
     <div class="card">
       <div class="label">审计发现</div>
       <div class="value" id="findingCount">0</div>
-      <div class="sub" id="progress">就绪</div>
     </div>
   </section>
 
+  <details class="panel">
+    <summary id="inventorySummary">源码请求调用与路由线索</summary>
+    <pre id="requestInventory" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:18rem;overflow:auto"></pre>
+  </details>
+  <details id="auditResourceErrors" class="panel" hidden>
+    <summary>资源处理未完成</summary>
+    <pre style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:18rem;overflow:auto"></pre>
+  </details>
   <section class="matrix">
     <div class="panel">
       <div class="panel-head">
-        <h2>漏洞发现</h2>
+        <h2>漏洞发现 <small id="findingMatches" class="status" aria-live="polite"></small></h2>
         <div class="filters">
           <input id="search" type="search" placeholder="过滤漏洞、接口、文件">
           <select id="severity">
@@ -75,7 +84,7 @@
 
     <div class="panel">
       <div class="panel-head">
-        <h2>API 批量测试</h2>
+        <h2>API 批量测试 <small id="apiShown" class="status"></small></h2>
         <div class="api-head-actions">
           <span id="apiStatus" class="status">未开始</span>
           <button id="runApiTests">批量测试 API</button>
@@ -105,6 +114,7 @@
   <script src="../rules/rules.js"></script>
   <script src="../scripts/lib/analyzer.js"></script>
   <script src="../scripts/lib/acorn.js"></script>
+  <script src="../scripts/lib/request-inventory.js"></script>
   <script src="../scripts/lib/crypto-flow.js"></script>
   <script src="../scripts/pages/vuln-scan.js"></script>
 </body>

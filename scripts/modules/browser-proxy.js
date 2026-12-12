@@ -111,7 +111,7 @@ const browserProxyPanel = (() => {
       if (Object.hasOwn(profiles, lastPreset)) selectTool(lastPreset);
       showProfile();
     }
-    if (!settings) throw new Error('当前无法使用代理接口。请在扩展管理页重新加载 V2.3.9，并确认浏览器已授予代理权限。');
+    if (!settings) throw new Error('当前无法使用代理接口。请在扩展管理页重新加载 V2.3.10，并确认浏览器已授予代理权限。');
     const state = await settings.get({ incognito: false });
     level = state.levelOfControl;
     const server = state.value?.rules?.singleProxy;

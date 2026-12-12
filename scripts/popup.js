@@ -246,6 +246,18 @@ function requireTermsAcceptance() {
     const checkbox = els.termsAcceptCheck;
     const agree = els.termsAgree;
     const decline = els.termsDecline;
+    const body = dialog.querySelector('.terms-body');
+    body.addEventListener('keydown', (event) => {
+      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      switch (event.key) {
+        case 'PageDown': body.scrollTop += body.clientHeight; break;
+        case 'PageUp': body.scrollTop -= body.clientHeight; break;
+        case 'Home': body.scrollTop = 0; break;
+        case 'End': body.scrollTop = body.scrollHeight; break;
+        default: return;
+      }
+      event.preventDefault();
+    });
     agree.disabled = true;
     checkbox.checked = false;
     checkbox.addEventListener('change', () => {

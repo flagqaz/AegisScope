@@ -1400,3 +1400,17 @@ footer div {
   font-weight: 900 !important;
   color: #10283a !important;
 }
+#auditResourceErrors[hidden] { display: none !important; }
+body[data-page="vuln-scan"] > :is(.matrix, .summary, details.panel, #progress) { width: 100%; max-width: 1440px; margin: 0 auto; box-sizing: border-box; }
+body[data-page="vuln-scan"] > #progress { padding: 8px 12px; border-left: 3px solid #95aad8; background: #edf2fb; border-radius: 4px; overflow-wrap: anywhere; }
+body[data-page="vuln-scan"] > #progress[data-error] { border-color: #bd7621; background: #fff5e7; color: #774611 !important; }
+body[data-page="vuln-scan"] > details.panel { display: block; padding: 9px 14px; }
+body[data-page="vuln-scan"] > .matrix { min-height: 0; align-items: start; }
+body[data-page="vuln-scan"] :is(.findings, .api-list) { min-height: 0; }
+body[data-page="vuln-scan"] .brand { min-width: 0; max-width: 100%; }
+body[data-page="vuln-scan"] .brand > div, body[data-page="vuln-scan"] .actions { min-width: 0; }
+body[data-page="vuln-scan"] #origin { overflow-wrap: anywhere; }
+@media (max-width: 650px) {
+  body[data-page="vuln-scan"] .panel-head .filters { grid-template-columns: minmax(0, 1fr); flex-basis: 100%; }
+  body[data-page="vuln-scan"] .actions { justify-content: flex-start; }
+}

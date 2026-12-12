@@ -528,7 +528,7 @@
     if (score >= 90) return '高危';
     if (score >= 45) return '中危';
     if (score > 0) return '低危';
-    return '安全';
+    return '暂无风险线索';
   }
 
   async function safeDelay(ms) {
@@ -590,6 +590,8 @@
     apiCount: document.getElementById('apiCount'),
     apiTested: document.getElementById('apiTested'),
     findingCount: document.getElementById('findingCount'),
+    findingMatches: document.getElementById('findingMatches'),
+    apiShown: document.getElementById('apiShown'),
     progress: document.getElementById('progress'),
     runApiTests: document.getElementById('runApiTests'),
     apiBody: document.getElementById('apiBody'),
@@ -607,6 +609,9 @@
     running: false,
     files: [],
     apis: new Map(),
+    inventory: [],
+    resourceErrors: [],
+    routes: new Set(),
     findings: [],
     apiTests: [],
     score: 0,
@@ -622,6 +627,9 @@
     els.origin.textContent = tab.url;
     if (changed) {
       state.files = [];state.apis.clear();state.findings = [];state.apiTests = [];state._seen = new Set();
+      state.inventory = []; state.routes.clear();
+      state.resourceErrors = [];
+      els.apiStatus.textContent = '未开始';
       renderAll();
       if (rejectChanged) throw new Error('目标页面已变化，请重新开始审计');
     }
@@ -637,12 +645,26 @@
   els.exportMd.addEventListener('click', exportMd);
   els.runApiTests.addEventListener('click', () => runSelectedApiTests());
   els.search.addEventListener('input', renderFindings);
+  document.getElementById('auditResourceErrors').addEventListener('toggle', event => {
+    if (event.currentTarget.open) renderResourceErrors();
+  });
+  document.getElementById('requestInventory').parentElement.addEventListener('toggle', event => {
+    if (event.currentTarget.open) renderInventory();
+  });
   els.severity.addEventListener('change', renderFindings);
 
-  init().catch((err) => setProgress(`初始化失败: ${err.message}`, true));
+  init().catch(() => {
+    setProgress('无法读取目标页面。请在需要审计的 HTTP 或 HTTPS 网页上打开玄镜，再点击「漏洞审计」。', true);
+    els.riskLevel.textContent = '未开始';
+    els.findings.textContent = '等待有效的目标页面';
+    els.apis.textContent = '暂无接口数据';
+    for (const button of [els.start, els.stop, els.runApiTests, els.exportJson, els.exportMd]) button.disabled = true;
+  });
 
   async function init() {
+    if (!Number.isInteger(targetTabId) || targetTabId <= 0) throw new Error('缺少目标标签页');
     const tab = await chrome.tabs.get(targetTabId);
+    if (!/^https?:\/\//i.test(tab?.url || '')) throw new Error('目标页面不可用');
     state.baseUrl = tab?.url || '';
     state.origin = new URL(state.baseUrl).origin;
     els.origin.textContent = state.baseUrl;
@@ -657,8 +679,11 @@
       state.stopped = false;
       state.files = [];
       state.apis = new Map();
+      state.resourceErrors = [];
+      state.inventory = []; state.routes.clear();
       state.findings = [];
       state.apiTests = [];
+      els.apiStatus.textContent = '未开始';
       state.score = 0;
       state.verifyingIds.clear();
       state._seen = new Set();
@@ -693,14 +718,9 @@
             const item = queue[cursor++];
             active++;
             processCodeItem(item, enqueue, maxDepth)
-              .catch((err) => addAuditFinding({
-                severity: 'info',
-                type: 'fetch',
-                title: '源码资源读取失败',
-                target: item.url,
-                evidence: err.message,
-                confidence: 'suspected'
-              }))
+              .catch((err) => {
+                state.resourceErrors.push({ resource: item.url, reason: err.message || String(err) });
+              })
               .finally(() => {
                 done++;
                 active--;
@@ -876,6 +896,10 @@
   }
 
   function analyzeCodeText(text, file) {
+    if (/\.(?:[cm]?js|jsx|tsx?|vue)(?:[?#]|$)/i.test(file) || text.trimStart()[0] !== '<' && !/\.(?:json|map|xml|txt)(?:[?#]|$)/i.test(file)) {
+      const parsed = global.readRequestInventory(text, global.acorn);
+      if (parsed.entries.length || ['size-limit', 'parse-error'].includes(parsed.status)) state.inventory.push({ file, ...parsed });
+    }
     const normalized = normalizeSource(text);
     const analyzer = global.JS_EXTRACTOR_ANALYZER;
     if (analyzer) {
@@ -895,7 +919,7 @@
         });
       }
       for (const api of result.stats?.apiEndpoints || []) addApi(api.value, file);
-      for (const route of result.stats?.routes || []) addApi(route.value, file);
+      for (const route of result.stats?.routes || []) state.routes.add(route.value);
     }
     for (const api of extractApiStrings(normalized)) addApi(api, file, sourceSnippet(normalized, api));
     for (const finding of auditSourceHeuristics(normalized, file)) addAuditFinding(finding);
@@ -934,9 +958,9 @@
       await syncAuditTarget(true);
       const concurrency = clamp(Number(els.concurrency.value || 4), 1, 8);
       state.stopped = false;
-      await runApiTests(concurrency, { methods: getSelectedApiMethods(), body: getApiBody(), manual: true });
+      const status = await runApiTests(concurrency, { methods: getSelectedApiMethods(), body: getApiBody(), manual: true });
       renderAll();
-      setProgress(state.stopped ? '已停止' : '完成');
+      setProgress(status);
     } catch (error) { setProgress(error.message || String(error), true); }
     finally { state.running = false; }
   }
@@ -944,7 +968,7 @@
   function getSelectedApiMethods() {
     const selected = Array.from(document.querySelectorAll('input[name="apiMethod"]:checked'))
       .map((el) => el.value.toUpperCase());
-    return selected.length ? Array.from(new Set(selected)) : ['GET'];
+    return Array.from(new Set(selected));
   }
 
   function getApiBody() {
@@ -966,13 +990,11 @@
         try { return new URL(url).origin === state.origin && !isBusinessActionUrl(url); } catch { return false; }
       })
       .slice(0, 160);
-    if (!endpoints.length || !methods.length) {
-      els.apiStatus.textContent = '无可批量测试的接口（操作类地址已跳过，可按需手动测试）';
-      return;
-    }
-    if (!confirmRiskyMethods(methods)) { els.apiStatus.textContent = '已取消';return; }
+    if (!methods.length) return els.apiStatus.textContent = '请选择请求方法';
+    if (!endpoints.length) return els.apiStatus.textContent = '没有符合批量测试条件的接口';
+    if (!confirmRiskyMethods(methods)) return els.apiStatus.textContent = '已取消';
     let cursor = 0, active = 0, done = 0;
-    els.apiStatus.textContent = `testing ${endpoints.length} · ${methods.join('/')}`;
+    els.apiStatus.textContent = `测试中 0/${endpoints.length} · ${methods.join('/')}`;
     await new Promise((resolve) => {
       const pump = () => {
         if (state.stopped) {
@@ -1000,6 +1022,7 @@
       };
       pump();
     });
+    return els.apiStatus.textContent = `${state.stopped ? '已停止' : '已结束'} · 已处理 ${done}/${endpoints.length} 个接口`;
   }
 
   function normalizeMethods(methods) {
@@ -1176,15 +1199,43 @@
 
   function renderAll() {
     updateScore();
-    els.riskLevel.textContent = riskLevel(state.score);
-    els.riskScore.textContent = `score ${state.score}`;
+    els.riskLevel.textContent = auditRiskLabel();
+    els.riskScore.textContent = `风险分 ${state.score}`;
     els.fileCount.textContent = String(state.files.length);
     els.codeSize.textContent = formatBytes(state.files.reduce((sum, f) => sum + (f.size || 0), 0));
     els.apiCount.textContent = String(state.apis.size);
-    els.apiTested.textContent = `${state.apiTests.length} tested`;
+    els.apiTested.textContent = `${state.apiTests.length} 个接口有测试记录`;
     els.findingCount.textContent = String(state.findings.length);
+    const errors = document.getElementById('auditResourceErrors');
+    errors.hidden = !state.resourceErrors.length;
+    errors.querySelector('summary').textContent = `资源处理未完成 · ${state.resourceErrors.length} 项`;
+    if (errors.open) renderResourceErrors();
+    const entries = state.inventory.reduce((sum, item) => sum + item.entries.length, 0);
+    const skipped = state.inventory.filter(item => item.status !== 'parsed').length;
+    document.getElementById('inventorySummary').textContent = `源码请求调用 ${entries} 处 · 路由线索 ${state.routes.size} 条 · 调用解析受限 ${skipped} 项`;
+    const inventoryView = document.getElementById('requestInventory');
+    if (inventoryView.parentElement.open) renderInventory();
     renderFindings();
     renderApis();
+  }
+
+  function auditRiskLabel() {
+    return !state.score && state.resourceErrors.length ? '覆盖不完整' : riskLevel(state.score);
+  }
+
+  function renderResourceErrors() {
+    document.querySelector('#auditResourceErrors pre').textContent = state.resourceErrors
+      .map(item => `${item.resource} · ${item.reason}`).join('\n');
+  }
+
+  function renderInventory() {
+    const lines = [];
+    for (const item of state.inventory) {
+      if (item.status !== 'parsed') lines.push(`${item.file} · ${item.status === 'size-limit' ? '超过调用解析大小上限' : '非完整 JavaScript 或语法不支持'}`);
+      for (const entry of item.entries) lines.push(`${entry.call}  ${entry.path}  ·  ${item.file}:${entry.line}:${entry.column}`);
+    }
+    for (const path of state.routes) lines.push('路由线索  ' + path);
+    document.getElementById('requestInventory').textContent = lines.join('\n') || '暂无源码调用或路由线索';
   }
 
   function renderFindings() {
@@ -1194,9 +1245,14 @@
       .filter((f) => sev === 'all' || f.severity === sev)
       .filter((f) => !keyword || JSON.stringify(f).toLowerCase().includes(keyword))
       .sort((a, b) => (SEV_WEIGHT[b.severity] || 0) - (SEV_WEIGHT[a.severity] || 0));
+    els.findingMatches.textContent = keyword || sev !== 'all'
+      ? `匹配 ${list.length} / ${state.findings.length} 条`
+      : `共 ${list.length} 条`;
     els.findings.innerHTML = '';
     if (!list.length) {
-      els.findings.innerHTML = '<div class="finding"><div class="title">暂无发现</div><div class="desc">等待扫描结果或调整过滤条件。</div></div>';
+      els.findings.innerHTML = state.findings.length
+        ? '<div class="finding"><div class="title">没有匹配的发现</div><div class="desc">请调整关键词或风险等级。</div></div>'
+        : '<div class="finding"><div class="title">暂无审计发现</div></div>';
       return;
     }
     for (const f of list) {
@@ -1244,7 +1300,7 @@
   }
 
   function renderVerification(f) {
-    if (!f.verification) return '';
+    if (!f.verification) return '<div class="verification"><span class="tag info">待核验线索</span></div>';
     const status = f.verification.status || 'unknown';
     const cls = status === 'confirmed' ? 'critical' : status === 'likely' ? 'medium' : status === 'not-reproduced' ? 'low' : 'info';
     const detail = f.verification.detail || '';
@@ -1303,6 +1359,7 @@
       .sort((a, b) => apiRiskScore(b, tested.get(b.url)) - apiRiskScore(a, tested.get(a.url)) ||
         Number(b.sensitive) - Number(a.sensitive) || b.count - a.count)
       .slice(0, 260);
+    els.apiShown.textContent = apis.length < state.apis.size ? `显示 ${apis.length} / ${state.apis.size} 个接口` : '';
     els.apis.innerHTML = '';
     if (!apis.length) {
       els.apis.innerHTML = '<div class="api"><div class="method">No API</div><div class="meta">尚未提取到接口资产。</div></div>';
@@ -1311,7 +1368,7 @@
     for (const api of apis) {
       const test = tested.get(api.url);
       const riskScore = apiRiskScore(api, test);
-      const checksHtml = test ? renderApiChecks(test) : '<div class="meta">pending</div>';
+      const checksHtml = test ? renderApiChecks(test) : '<div class="meta">尚无测试记录</div>';
       const packages = renderProbeResponsePackages(test, { emptyText: '暂未获取到返回包。' });
       const node = document.createElement('div');
       node.className = 'api';
@@ -1337,6 +1394,7 @@
 
   function renderApiChecks(test) {
     if (test.error) return `<div class="meta">${escapeHtml(test.error)}</div>`;
+    if (!test.checks?.length) return '<div class="meta">没有完整的请求对照记录</div>';
     return (test.checks || []).map((c) => {
       const auth = c.auth?.status || c.auth?.error || '-';
       const anon = c.anon?.status || c.anon?.error || '-';
@@ -1939,7 +1997,7 @@
 
   function setProgress(text, error = false) {
     els.progress.textContent = text;
-    els.progress.style.color = error ? '#ff9f9f' : '';
+    els.progress.toggleAttribute('data-error', error);
   }
 
   async function exportJson() {
@@ -1958,6 +2016,7 @@
       `- 代码文件: ${r.files.length}`,
       `- API: ${r.apis.length}`,
       `- 发现: ${r.findings.length}`,
+      `- 资源处理未完成: ${r.resourceErrors.length}`,
       '',
       '## 漏洞发现'
     ];
@@ -1967,15 +2026,23 @@
       if (f.file) lines.push(`- 文件: ${f.file}`);
       if (f.evidence) lines.push(`- 证据: ${String(f.evidence).slice(0, 300)}`);
       if (f.codeSnippet) lines.push(`- 代码片段:\n\`\`\`\n${String(f.codeSnippet).slice(0, 1200)}\n\`\`\``);
-      if (f.verification) lines.push(`- 验证: ${verifyLabel(f.verification.status)} - ${f.verification.detail || ''}`);
+      lines.push(f.verification ? `- 验证: ${verifyLabel(f.verification.status)} - ${f.verification.detail || ''}` : '- 验证: 待核验线索');
       if (f.verification?.poc) lines.push(`- PoC:\n\`\`\`\n${String(f.verification.poc).slice(0, 1800)}\n\`\`\``);
       const verificationPackages = formatResponsePackages(f.verification?.probe, 800);
       if (verificationPackages) lines.push(`- 验证返回包:\n\`\`\`\n${verificationPackages.slice(0, 2400)}\n\`\`\``);
       if (f.recommendation) lines.push(`- 建议: ${f.recommendation}`);
       lines.push('');
     }
+    if (r.resourceErrors.length) {
+      lines.push('## 资源处理未完成');
+      for (const item of r.resourceErrors) lines.push(`- ${item.resource} · ${item.reason}`);
+    }
     lines.push('## API 测试');
     for (const t of r.apiTests) {
+      if (t.error || !t.checks?.length) {
+        lines.push(`- ${t.url}: ${t.error || '没有完整的请求对照记录'}`);
+        continue;
+      }
       lines.push(`- ${t.url}: ${(t.checks || []).map((c) => `${c.method} auth=${c.auth?.status || c.auth?.error || '-'} anon=${c.anon?.status || c.anon?.error || '-'}`).join('; ')}`);
       const packages = formatResponsePackages(t, 500);
       if (packages) lines.push(`  - 返回包:\n\`\`\`\n${packages.slice(0, 2200)}\n\`\`\``);
@@ -1997,10 +2064,13 @@
     return {
       origin: state.baseUrl,
       exportedAt: new Date().toISOString(),
-      level: riskLevel(state.score),
+      level: auditRiskLabel(),
+      resourceErrors: state.resourceErrors,
       score: state.score,
       files: state.files,
       apis: Array.from(state.apis.values()).map((a) => ({ ...a, files: Array.from(a.files || []) })),
+      sourceRequests: state.inventory,
+      routeHints: Array.from(state.routes),
       findings: state.findings,
       apiTests: state.apiTests
     };

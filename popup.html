@@ -31,7 +31,7 @@
         </div>
         <div class="title-stats">
           <button id="versionBadge" class="version" title="检查更新">
-            <span>V2.3.9</span>
+            <span>V2.3.10</span>
             <i id="updateDot" class="update-dot" hidden></i>
           </button>
           <span id="count" class="badge">0</span>
@@ -316,21 +316,37 @@
     <button id="authorLink" class="author-link" title="GitHub: flagqaz/AegisScope">by.农夫三拳</button>
   </footer>
 
-  <dialog id="termsDialog" class="terms-dialog">
+  <dialog id="termsDialog" class="terms-dialog" aria-labelledby="termsTitle">
     <div class="terms-head">
       <div class="mark mini" aria-hidden="true"><img src="icons/icon48.png" alt=""></div>
       <div>
-        <strong>玄镜 AegisScope 使用许可与免责声明</strong>
-        <span>V2.3.9</span>
+        <strong id="termsTitle" tabindex="-1" autofocus>玄镜 AegisScope 使用许可与免责声明</strong>
+        <span>V2.3.10</span>
       </div>
     </div>
-    <div class="terms-body">
-      <p>请在安装并使用本工具前，审慎阅读并充分理解以下条款。未勾选同意前，插件不会启用任何采集、扫描、下载、验证或审计功能。</p>
-      <p>本工具禁止进行未授权用途，禁止二次开发后进行未授权用途。</p>
-      <p>本插件具备代码资产采集、网站嗅探、备案查询、指纹扫描、泄露扫描、漏洞审计、API 探测、路由运行时分析等能力。使用过程中可能对目标网站造成 <strong class="risk">访问日志增加、接口请求增加、触发风控告警、触发验证码或登录失效、造成业务状态变化、业务状态不可用</strong> 等风险。<strong class="risk">代码资产中可能存在敏感信息，禁止未授权下载保存代码资产</strong>，请仅在测试环境或明确授权范围内使用，您在使用本插件的过程中存在任何非法行为，您需自行承担相应后果，我们将不承担任何法律及连带责任。</p>
-      <p>在执行 API 批量测试、漏洞验证、POST/PUT/PATCH/DELETE 等请求方法、路由守卫绕过或任何可能改变业务状态的操作时，可能导致 <strong class="risk">数据变更、数据误删除、审计日志产生、告警触发、权限状态异常或业务流程被干扰</strong>。请仅在测试环境或明确授权范围内使用，您在使用本插件的过程中存在任何非法行为，您需自行承担相应后果，我们将不承担任何法律及连带责任。</p>
-      <p>本插件仅面向合法授权的行为。在使用本插件进行检测时，您应确保该行为符合当地的法律法规，并且已经取得了足够的授权。</p>
-      <p>在安装并使用本插件前，请务必审慎阅读、充分理解各条款内容，并接受本协议所有条款，否则，请不要使用本插件。您的使用行为或者您以其他任何明示或者默示方式表示接受本协议的，即视为您已阅读并同意本协议的约束。</p>
+    <div class="terms-body" tabindex="0" role="region" aria-label="许可条款正文">
+      <p>请在启用前阅读以下条款。勾选确认框并点击「同意并启用」表示接受。如不同意，请选择「不同意并退出」。</p>
+      <section>
+        <h3>授权范围</h3>
+        <p>请仅检测您有权测试的系统，并事先确认目标、账号和允许的操作。能访问网页或登录账号，并不代表已获得测试授权。二次开发后使用本工具，同样须遵守授权范围。</p>
+      </section>
+      <section>
+        <h3>主动测试与业务风险</h3>
+        <p>扫描可能增加请求和日志，触发告警、验证码或登录失效。API 批量测试、漏洞验证和路由测试可能修改或删除数据、中断业务。执行前请核对目标环境、请求方法及参数，并确认授权涵盖该操作。</p>
+      </section>
+      <section>
+        <h3>数据与检测结果</h3>
+        <p>代码资产、请求内容和导出报告可能包含个人信息、凭据或第三方代码。请在授权范围内采集、保存和分享，分享前先脱敏。扫描存在误报和漏报，命中项需结合源码和实际配置复核，未发现问题也不能证明系统安全。</p>
+      </section>
+      <section>
+        <h3>外部查询与代理</h3>
+        <p>备案查询会将查询域名发送给第三方接口。启用浏览器代理后，当前浏览器配置的普通窗口流量可能经过所选代理。关闭插件面板后代理仍可生效，用完请点击「恢复原代理设置」。</p>
+      </section>
+      <section>
+        <h3>同意与责任</h3>
+        <p>您的使用行为或者您以其他任何明示或者默示方式表示接受本协议的，即视为您已阅读并同意本协议的约束。</p>
+        <p>您在使用本插件的过程中存在任何非法行为，您需自行承担相应后果，<strong>我们将不承担任何法律及连带责任。</strong></p>
+      </section>
     </div>
     <label class="terms-check">
       <input id="termsAcceptCheck" type="checkbox">
@@ -374,7 +390,7 @@
     <div class="update-body">
       <div class="update-version-row">
         <span>当前版本</span>
-        <b id="currentVersionText">V2.3.9</b>
+        <b id="currentVersionText">V2.3.10</b>
       </div>
       <div class="update-version-row">
         <span>最新版本</span>
