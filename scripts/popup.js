@@ -205,9 +205,14 @@ let updateState = {
   error: ''
 };
 const beianApiCache = new Map();
-const downloadFetchCache = new Map();
-let downloadFetchCacheBytes = 0;
-const DOWNLOAD_FETCH_CACHE_MAX_BYTES = 64 * 1024 * 1024;
+let saving = false;
+let beianRevision = 0;
+let recordRevision = 0;
+let beianWrites = Promise.resolve();
+function queueBeianWrite(work) {
+  beianWrites = beianWrites.then(work, work);
+  return beianWrites;
+}
 const DOWNLOAD_RESOURCE_MAX_BYTES = 16 * 1024 * 1024;
 const TERMS_ACCEPTED_KEY = 'aegisscope_terms_accepted_v1';
 const SNIFF_RESULT_CACHE_TTL = 10 * 60 * 1000;
@@ -264,11 +269,21 @@ function requireTermsAcceptance() {
       agree.disabled = !checkbox.checked;
     });
     agree.addEventListener('click', async () => {
-      if (!checkbox.checked) return;
-      await chrome.storage.local.set({ [TERMS_ACCEPTED_KEY]: true });
-      dialog.close('accepted');
-      resolve();
-    }, { once: true });
+      if (!checkbox.checked || agree.disabled) return;
+      const error = document.getElementById('termsError');
+      error.hidden = true;
+      agree.disabled = checkbox.disabled = true;
+      try {
+        await chrome.storage.local.set({ [TERMS_ACCEPTED_KEY]: true });
+        dialog.close('accepted');
+        resolve();
+      } catch {
+        error.textContent = '未能保存同意状态，请重试。';
+        error.hidden = false;
+        checkbox.disabled = false;
+        agree.disabled = !checkbox.checked;
+      }
+    });
     decline.addEventListener('click', () => window.close(), { once: true });
     dialog.addEventListener('cancel', (event) => event.preventDefault());
     if (typeof dialog.showModal === 'function') dialog.showModal();
@@ -284,6 +299,15 @@ async function init() {
   currentTabId = tab.id;
   chrome.tabs.onUpdated.addListener((id, change) => {
     if (id !== currentTabId || (!change.url && change.status !== 'loading')) return;
+    beianRevision++;
+    recordRevision++;
+    if (change.url) {
+      try { currentTabHost = new URL(change.url).host; } catch { currentTabHost = ''; }
+    }
+    beianState = { signals: null, result: null };
+    els.beianDomain.value = '';
+    els.beianStatus.textContent = '目标页面已变化，请重新查询';
+    for (const el of [els.beianSummary, els.beianFindings, els.beianLinks]) el.replaceChildren();
     cancelSniffWork();
     sniffState = { signals: null, findings: [] };
     if (change.url) void restoreCdnPreference(change.url);
@@ -308,7 +332,7 @@ async function init() {
     });
   });
   els.siteSniff.addEventListener('click', () => runUiActionOnce('site-sniff', () => openSiteSniff({ active: true })));
-  els.beianQuery.addEventListener('click', () => runUiActionOnce('beian-query', openBeianQuery));
+  els.beianQuery.addEventListener('click', () => runUiActionOnce('beian-query-' + recordRevision, openBeianQuery));
   els.fingerprintScan.addEventListener('click', () => {
     runUiActionOnce('fingerprint-scan', () => {
       cancelSniffWork();
@@ -370,12 +394,8 @@ async function init() {
   document.getElementById('extractWebData').addEventListener('click', () => {
     if (currentTabId) chrome.tabs.create({url: chrome.runtime.getURL('pages/web-data.html?tabId=' + currentTabId)});
   });
-  els.saveJsPackage.addEventListener('click', () => {
-    downloadAll();
-  });
-  els.saveHtmlSingle.addEventListener('click', () => {
-    saveSingleHtml();
-  });
+  els.saveJsPackage.addEventListener('click', () => runSave(downloadAll));
+  els.saveHtmlSingle.addEventListener('click', () => runSave(saveSingleHtml));
   els.securityScan.addEventListener('click', () => {
     runUiActionOnce('security-scan', () => {
       setActiveActionButton(els.securityScan);
@@ -1440,20 +1460,26 @@ async function scanPage() {
 }
 
 async function loadScripts() {
+  const revision = recordRevision;
   const resp = await chrome.runtime.sendMessage({ type: 'GET_SCRIPTS', tabId: currentTabId });
+  if (revision !== recordRevision) return;
   scripts = resp?.scripts || [];
   render();
   setStatus(`共 ${scripts.length} 条记录 · ${currentTabHost || '当前页面'}`);
 }
 
 async function refreshAll() {
+  const revision = recordRevision;
+  const queryRevision = ++beianRevision;
   setActiveActionButton(els.refresh);
   setStatus('正在刷新当前页面插件数据...');
   checkForUpdates(true).catch(() => {});
   await scanPage();
+  if (revision !== recordRevision) return;
   await loadScripts();
+  if (revision !== recordRevision) return;
   if (activeMainView === 'beian' && !els.beianPanel.hidden) {
-    await openBeianQuery({ bypassCache: true });
+    if (queryRevision === beianRevision) await openBeianQuery({ bypassCache: true });
     return;
   }
   if (activeMainView === 'sniff' || !els.sniffPanel.hidden) {
@@ -1573,9 +1599,38 @@ async function downloadOne(s) {
   });
 }
 
+function saveSize(bytes) {
+  if (bytes < 1024) return bytes + ' B';
+  return bytes < 1048576 ? (bytes / 1024).toFixed(1) + ' KiB' : (bytes / 1048576).toFixed(1) + ' MiB';
+}
+
+function saveError(error) {
+  const reason = error?.message || String(error);
+  if (/cancel|取消|AbortError/i.test(reason)) return '已取消保存';
+  if (/No tab with id|tab was closed|frame.*removed/i.test(reason)) return '目标网页已关闭或切换，请重新打开。';
+  if (/cannot access|permission|not allowed/i.test(reason)) return '无法读取此页面，请检查扩展权限。';
+  if (/disk|space|download/i.test(reason)) return '下载失败，请检查保存位置和剩余空间。';
+  return /[一-鿿]/.test(reason) ? '保存失败：' + reason : '保存失败，请检查网页和下载设置后重试。';
+}
+
+async function runSave(task) {
+  if (saving) return;
+  saving = true;
+  els.saveJsPackage.disabled = els.saveHtmlSingle.disabled = true;
+  try {
+    await task();
+  } catch (error) {
+    const message = saveError(error);
+    setSaveProgress(message);
+    setStatus(message);
+  } finally {
+    saving = false;
+    els.saveJsPackage.disabled = els.saveHtmlSingle.disabled = false;
+  }
+}
+
 async function downloadAll() {
-  downloadFetchCache.clear();
-  downloadFetchCacheBytes = 0;
+  const revision = recordRevision;
   setSaveProgress('JS 保存：正在收集页面代码...');
   setStatus('正在收集页面代码...');
   await scanPage();
@@ -1585,6 +1640,8 @@ async function downloadAll() {
   const failures = [];
   const usedNames = new Set();
   const snapshot = await getPageSnapshot();
+  if (revision !== recordRevision) throw new Error('目标页面或记录已变化，请重新保存');
+  const packageScripts = scripts;
   const host = currentTabHost || snapshot.host || 'site';
 
   if (snapshot.html) {
@@ -1594,7 +1651,7 @@ async function downloadAll() {
   }
 
   const resources = new Map();
-  for (const s of scripts) {
+  for (const s of packageScripts) {
     if (s.inline) continue;
     resources.set(s.url, { url: s.url, kind: 'script' });
   }
@@ -1606,22 +1663,24 @@ async function downloadAll() {
   const maxResources = 600;
   const concurrency = 8;
   const queue = Array.from(resources.values()).slice(0, maxResources);
-  const queued = new Set(queue.map((item) => item.url));
+  const queued = new Set(resources.keys());
+  let skipped = resources.size - queue.length;
   const enqueue = (url, kind = 'resource') => {
     if (!url || queued.has(url)) return;
-    if (queue.length >= maxResources) return;
     queued.add(url);
+    if (queue.length >= maxResources) { skipped++; return; }
     queue.push({ url, kind, discovered: true });
   };
 
   let done = 0;
   let cursor = 0;
+  let processedBytes = files.reduce((total, file) => total + file.data.size, 0);
   let lastProgressPaint = 0;
   const paintProgress = (item) => {
     const now = Date.now();
     if (now - lastProgressPaint < 140 && done < queue.length) return;
     lastProgressPaint = now;
-    const progress = `正在并发打包 ${done} / ${queue.length}: ${truncateText(item?.url || '', 60)}`;
+    const progress = `打包 ${done} / ${queue.length} · 已处理 ${saveSize(processedBytes)} · ${truncateText(item?.url || '', 40)}`;
     setSaveProgress(`JS 保存：${progress}`);
     setStatus(progress);
   };
@@ -1632,6 +1691,7 @@ async function downloadAll() {
         const fetched = await fetchCodeResource(item.url);
         const path = makeZipPath(item.url, item.kind || 'resource');
         addZipFile(files, usedNames, path, fetched.data);
+        processedBytes += fetched.data.byteLength;
         for (const related of discoverDownloadRelatedCodeUrls(fetched.text, item.url)) {
           enqueue(related, /\.map(?:[?#]|$)/i.test(related) ? 'sourcemap' : 'script');
         }
@@ -1646,12 +1706,13 @@ async function downloadAll() {
   setSaveProgress(`JS 保存：开始并发打包，资源 ${queue.length} 个，并发 ${concurrency}`);
   await Promise.all(Array.from({ length: Math.min(concurrency, Math.max(queue.length, 1)) }, worker));
 
-  for (const s of scripts.filter((x) => x.inline)) {
+  for (const s of packageScripts.filter((x) => x.inline)) {
     const hash = s.url.replace('inline:', '') || String(Date.now());
     addZipFile(files, usedNames, `inline/inline-${safeName(hash)}.js`, s.content || '');
   }
 
   if (!files.length) {
+    setSaveProgress('无可下载内容，失败 ' + failures.length + ' 个');
     setStatus('无可下载内容');
     return;
   }
@@ -1663,24 +1724,24 @@ async function downloadAll() {
     filename: `js-extractor/${safeName(host)}-code-${Date.now()}.zip`,
     saveAs: true
   });
-  setSaveProgress(`JS 保存完成：${files.length} 个文件，失败 ${failures.length} 个`);
-  setStatus(`已生成 ZIP：${files.length} 个文件，失败 ${failures.length} 个`);
+  const summary = `${files.length} 个文件 · ${saveSize(zipBlob.size)}，失败 ${failures.length} 个` +
+    (skipped ? `，超出 ${maxResources} 项上限跳过 ${skipped} 个` : '');
+  setSaveProgress('JS 打包完成：' + summary);
+  setStatus('已生成 ZIP：' + summary);
 }
 
 function openSaveDialog() {
-  setSaveProgress('请选择提取或保存方式。');
+  if (!saving) setSaveProgress('请选择提取或保存方式。');
   if (typeof els.saveDialog.showModal === 'function') els.saveDialog.showModal();
 }
 
 async function saveSingleHtml() {
-  downloadFetchCache.clear();
-  downloadFetchCacheBytes = 0;
   setSaveProgress('HTML 保存：正在读取当前页面...');
   setStatus('正在生成单文件 HTML...');
   const snapshot = await getPageSnapshot();
   const host = currentTabHost || snapshot.host || 'site';
   if (!snapshot.html) {
-    const message = snapshot.error ? `HTML 保存失败: ${snapshot.error}` : '未获取到页面 HTML';
+    const message = snapshot.error ? saveError(snapshot.error) : '未获取到页面 HTML';
     setSaveProgress(message);
     setStatus(message);
     return;
@@ -1688,13 +1749,14 @@ async function saveSingleHtml() {
 
   const result = await buildStandaloneHtmlDocument(snapshot, setSaveProgress);
   const blob = new Blob([result.html], { type: 'text/html;charset=utf-8' });
-  setSaveProgress('HTML 保存：正在触发下载...');
+  setSaveProgress('HTML 文件已生成 · ' + saveSize(blob.size) + '，正在提交下载…');
   await downloadBlob(blob, {
     filename: `js-extractor/${safeName(host)}-page-${Date.now()}.html`,
     saveAs: true
   });
-  setSaveProgress(`HTML 保存完成：内联 ${result.inlined} 项，保留外链 ${result.skipped} 项`);
-  setStatus(`已保存 HTML 单文件：内联 ${result.inlined} 项，保留外链 ${result.skipped} 项`);
+  const summary = `HTML · ${saveSize(blob.size)} · 已内联 ${result.inlined} 项，保留外链 ${result.skipped} 项`;
+  setSaveProgress(summary + (result.skipped ? '。部分资源无法内联，离线时可能缺失。' : '。动态内容仍可能需要联网。'));
+  setStatus(summary);
 }
 
 async function buildStandaloneHtmlDocument(snapshot, onProgress = () => {}) {
@@ -1712,20 +1774,24 @@ async function buildStandaloneHtmlDocument(snapshot, onProgress = () => {}) {
   const charsetMeta = doc.createElement('meta');
   charsetMeta.setAttribute('charset', 'UTF-8');
   doc.head.prepend(charsetMeta);
-  if (!doc.querySelector('base')) {
-    const base = doc.createElement('base');
-    base.href = snapshot.url || '';
+  const baseUrl = snapshot.baseUrl || snapshot.url;
+  let base = doc.querySelector('base[href]');
+  if (!base) {
+    base = doc.createElement('base');
     doc.head.prepend(base);
   }
+  base.href = baseUrl;
   doc.documentElement.setAttribute('data-aegisscope-standalone-html', 'true');
 
   const stylesheets = Array.from(doc.querySelectorAll('link[rel~="stylesheet"][href]'));
   for (const [index, link] of stylesheets.entries()) {
     onProgress(`HTML 保存：正在内联样式 ${index + 1} / ${stylesheets.length}`);
+    if (/^data:/i.test((link.getAttribute('href') || '').trim())) continue;
     try {
-      const href = absoluteUrl(link.getAttribute('href'), snapshot.url);
+      const href = absoluteUrl(link.getAttribute('href'), baseUrl);
       const css = await fetchTextForStandaloneHtml(href, snapshot.encoding);
       const style = doc.createElement('style');
+      if (link.hasAttribute('media')) style.media = link.media;
       style.textContent = rewriteCssUrls(css, href);
       link.replaceWith(style);
       inlined++;
@@ -1737,8 +1803,9 @@ async function buildStandaloneHtmlDocument(snapshot, onProgress = () => {}) {
   const externalScripts = Array.from(doc.querySelectorAll('script[src]'));
   for (const [index, script] of externalScripts.entries()) {
     onProgress(`HTML 保存：正在内联脚本 ${index + 1} / ${externalScripts.length}`);
+    if (/^data:/i.test((script.getAttribute('src') || '').trim())) continue;
     try {
-      const src = absoluteUrl(script.getAttribute('src'), snapshot.url);
+      const src = absoluteUrl(script.getAttribute('src'), baseUrl);
       const text = await fetchTextForStandaloneHtml(src, script.getAttribute('charset') || snapshot.encoding);
       script.removeAttribute('src');
       script.textContent = `\n${text}\n`;
@@ -1761,8 +1828,9 @@ async function buildStandaloneHtmlDocument(snapshot, onProgress = () => {}) {
   for (const [index, item] of mediaNodes.entries()) {
     onProgress(`HTML 保存：正在内联媒体资源 ${index + 1} / ${mediaNodes.length}`);
     const { node, attr } = item;
+    if (/^data:/i.test((node.getAttribute(attr) || '').trim())) continue;
     try {
-      const url = absoluteUrl(node.getAttribute(attr), snapshot.url);
+      const url = absoluteUrl(node.getAttribute(attr), baseUrl);
       const dataUrl = await fetchDataUrlForStandaloneHtml(url);
       node.setAttribute(attr, dataUrl);
       inlined++;
@@ -1775,12 +1843,10 @@ async function buildStandaloneHtmlDocument(snapshot, onProgress = () => {}) {
   for (const [index, node] of srcsetNodes.entries()) {
     onProgress(`HTML 保存：正在处理响应式图片 ${index + 1} / ${srcsetNodes.length}`);
     const srcset = node.getAttribute('srcset') || '';
-    const rewritten = await rewriteSrcset(srcset, snapshot.url);
-    if (rewritten.changed) {
-      node.setAttribute('srcset', rewritten.value);
-      inlined += rewritten.inlined;
-      skipped += rewritten.skipped;
-    }
+    const rewritten = await rewriteSrcset(srcset, baseUrl);
+    if (rewritten.changed) node.setAttribute('srcset', rewritten.value);
+    inlined += rewritten.inlined;
+    skipped += rewritten.skipped;
   }
 
   const marker = doc.createComment(` Saved by 玄镜 AegisScope · ${new Date().toISOString()} `);
@@ -1847,22 +1913,31 @@ function rewriteCssUrls(css, baseUrl) {
 }
 
 async function rewriteSrcset(srcset, baseUrl) {
-  const parts = String(srcset || '').split(',').map((part) => part.trim()).filter(Boolean);
   const out = [];
-  let inlined = 0;
-  let skipped = 0;
-  for (const part of parts) {
-    const tokens = part.split(/\s+/);
-    const rawUrl = tokens.shift();
-    try {
-      const url = absoluteUrl(rawUrl, baseUrl);
-      const dataUrl = await fetchDataUrlForStandaloneHtml(url);
-      out.push([dataUrl, ...tokens].join(' '));
-      inlined++;
-    } catch {
-      out.push(part);
-      skipped++;
+  let inlined = 0, skipped = 0, pos = 0;
+  // Commas inside a URL (including a data URI) are part of the URL.
+  while (pos < srcset.length) {
+    while (pos < srcset.length && /[\s,]/.test(srcset[pos])) pos++;
+    const start = pos;
+    while (pos < srcset.length && !/\s/.test(srcset[pos])) pos++;
+    const token = srcset.slice(start, pos);
+    const raw = token.replace(/,+$/, '');
+    if (!raw) continue;
+    const descriptorStart = pos;
+    if (raw === token) {
+      while (pos < srcset.length && srcset[pos] !== ',') pos++;
     }
+    const descriptor = srcset.slice(descriptorStart, pos).trim();
+    let value = raw;
+    if (!/^data:/i.test(raw)) {
+      try {
+        value = await fetchDataUrlForStandaloneHtml(absoluteUrl(raw, baseUrl));
+        inlined++;
+      } catch {
+        skipped++;
+      }
+    }
+    out.push(descriptor ? value + ' ' + descriptor : value);
   }
   return { value: out.join(', '), changed: inlined > 0, inlined, skipped };
 }
@@ -1965,6 +2040,7 @@ function collectPageCodeSnapshot() {
 
   return {
     url: location.href,
+    baseUrl: document.baseURI,
     host: location.host,
     title: document.title,
     encoding: document.characterSet,
@@ -1974,7 +2050,6 @@ function collectPageCodeSnapshot() {
 }
 
 async function fetchCodeResource(url) {
-  if (downloadFetchCache.has(url)) return downloadFetchCache.get(url);
   let sameOrigin = false;
   try {
     sameOrigin = currentTabHost && new URL(url).host === currentTabHost;
@@ -1988,16 +2063,7 @@ async function fetchCodeResource(url) {
   if (data.length <= 8 * 1024 * 1024) {
     try { text = new TextDecoder('utf-8').decode(data); } catch { text = ''; }
   }
-  const item = { data, text };
-  downloadFetchCache.set(url, item);
-  downloadFetchCacheBytes += data.byteLength;
-  while (downloadFetchCache.size > 800 || downloadFetchCacheBytes > DOWNLOAD_FETCH_CACHE_MAX_BYTES) {
-    const first = downloadFetchCache.keys().next().value;
-    if (first == null) break;
-    downloadFetchCacheBytes -= downloadFetchCache.get(first)?.data?.byteLength || 0;
-    downloadFetchCache.delete(first);
-  }
-  return item;
+  return { data, text };
 }
 
 function discoverDownloadRelatedCodeUrls(source, baseUrl) {
@@ -2063,7 +2129,8 @@ function guessDownloadWebpackBasePath(source, baseUrl) {
 function addZipFile(files, usedNames, path, content) {
   const normalized = uniquePath(path, usedNames);
   const data = content instanceof Uint8Array ? content : utf8Bytes(String(content ?? ''));
-  files.push({ name: normalized, data });
+  // The queue already deduplicates URLs. Keep only immutable bytes and the checksum.
+  files.push({ name: normalized, data: new Blob([data]), crc: crc32(data) });
 }
 
 function makeZipPath(url, kind) {
@@ -2512,6 +2579,7 @@ async function openBeianQuery(options = {}) {
       return;
     }
   }
+  const revision = ++beianRevision;
   els.beianStatus.textContent = '正在读取当前页面备案线索...';
   els.beianSummary.innerHTML = '';
   els.beianFindings.innerHTML = '<div class="empty visible">正在分析备案信息...</div>';
@@ -2520,6 +2588,7 @@ async function openBeianQuery(options = {}) {
 
   try {
     const page = await collectBeianPageSignals();
+    if (revision !== beianRevision) return;
     const signals = normalizeBeianSignals(page);
     let result = analyzeBeianSignals(signals);
     beianState = { signals, result };
@@ -2528,6 +2597,7 @@ async function openBeianQuery(options = {}) {
     els.beianStatus.textContent = '正在查询免费备案接口...';
     const pageResult = result;
     const apiResults = await queryFreeBeianApis(result.queryDomain, {
+      revision,
       bypassCache: options.bypassCache,
       onUpdate: (partialResults, meta = {}) => {
         const partial = mergeBeianApiResults(pageResult, partialResults);
@@ -2538,17 +2608,19 @@ async function openBeianQuery(options = {}) {
           : `接口查询中：已返回 ${meta.count || partialResults.length}/${meta.total || partialResults.length}`;
       }
     });
+    if (revision !== beianRevision) return;
     result = mergeBeianApiResults(result, apiResults);
     beianState = { signals, result };
     renderBeianResults();
     els.beianStatus.textContent = result.findings.length || result.links.length
       ? `查询完成：${result.findings.length} 条备案线索`
       : '当前页面未发现明确备案线索，可打开官方入口复核';
-    setStatus(`备案查询完成：${result.findings.length} 条线索`);
+    if (!els.beianPanel.hidden) setStatus(`备案查询完成：${result.findings.length} 条线索`);
   } catch (err) {
+    if (revision !== beianRevision) return;
     els.beianStatus.textContent = `查询失败：${err.message}`;
     els.beianFindings.innerHTML = '<div class="empty visible">备案查询失败。</div>';
-    setStatus(`备案查询失败：${err.message}`);
+    if (!els.beianPanel.hidden) setStatus(`备案查询失败：${err.message}`);
   }
 }
 
@@ -2743,6 +2815,7 @@ async function queryFreeBeianApis(domain, options = {}) {
       return cached.results.map((item) => ({ ...item, cached: true }));
     }
     const persisted = await getPersistedBeianApiCache(query);
+    if (options.revision !== beianRevision) return [];
     if (persisted) {
       beianApiCache.set(query, { time: persisted.time, results: persisted.results });
       return persisted.results.map((item) => ({ ...item, cached: true }));
@@ -2752,6 +2825,7 @@ async function queryFreeBeianApis(domain, options = {}) {
   const partialResults = new Array(apis.length);
   let settledCount = 0;
   const tasks = apis.map((api, index) => queryBeianWithBackup(api, query).then((result) => {
+    if (options.revision !== beianRevision) return result;
     partialResults[index] = result;
     settledCount += 1;
     if (typeof options.onUpdate === 'function') {
@@ -2761,11 +2835,12 @@ async function queryFreeBeianApis(domain, options = {}) {
     return result;
   }));
   const results = await Promise.all(tasks);
+  if (options.revision !== beianRevision) return [];
   if (typeof options.onUpdate === 'function') {
     options.onUpdate(results, { count: apis.length, total: apis.length, done: true });
   }
   beianApiCache.set(query, { time: Date.now(), results });
-  await setPersistedBeianApiCache(query, results);
+  await queueBeianWrite(() => options.revision === beianRevision && setPersistedBeianApiCache(query, results));
   if (beianApiCache.size > 20) beianApiCache.delete(beianApiCache.keys().next().value);
   return results;
 }
@@ -3374,6 +3449,7 @@ async function analyzeBeianFromInput() {
     openBeianQuery();
     return;
   }
+  const revision = ++beianRevision;
   const domain = normalizeBeianDomain(els.beianDomain.value) || beianState.signals.queryDomain || '';
   const signals = { ...beianState.signals, queryDomain: domain, rootDomain: domain || beianState.signals.rootDomain };
   let result = analyzeBeianSignals(signals);
@@ -3383,6 +3459,7 @@ async function analyzeBeianFromInput() {
   els.beianStatus.textContent = '正在查询免费备案接口...';
   const pageResult = result;
   const apiResults = await queryFreeBeianApis(result.queryDomain, {
+    revision,
     onUpdate: (partialResults, meta = {}) => {
       const partial = mergeBeianApiResults(pageResult, partialResults);
       beianState = { signals, result: partial };
@@ -3392,11 +3469,12 @@ async function analyzeBeianFromInput() {
         : `接口查询中：已返回 ${meta.count || partialResults.length}/${meta.total || partialResults.length}`;
     }
   });
+  if (revision !== beianRevision) return;
   result = mergeBeianApiResults(result, apiResults);
   beianState = { signals, result };
   renderBeianResults();
   els.beianStatus.textContent = `查询完成：${beianState.result.findings.length} 条备案线索`;
-  setStatus(`备案查询完成：${beianState.result.findings.length} 条线索`);
+  if (!els.beianPanel.hidden) setStatus(`备案查询完成：${beianState.result.findings.length} 条线索`);
 }
 
 async function copyBeianSummary() {
@@ -3979,8 +4057,10 @@ async function openSiteSniff(options = {}) {
   els.beianPanel.hidden = true;
   hideAssistPanels();
   setAssetListVisible(false);
+  const pendingSeq = sniffRunSeq;
   let cacheKey = '';
   try { cacheKey = await getSniffCacheKey(); } catch { cacheKey = ''; }
+  if (pendingSeq !== sniffRunSeq) return;
   if (!options.bypassCache) {
     const cached = getCachedSniffResult(cacheKey);
     if (cached?.signals) {
@@ -4088,11 +4168,15 @@ function getSniffCacheKeyFromSignals(signals) {
   return `${currentTabId}:${signals?.url || currentTabHost || ''}`;
 }
 
+function completeSniffResult(signals) {
+  return signals?.analysisComplete === true && !signals.coverage?.length;
+}
+
 function getCachedSniffResult(key) {
   if (!key) return null;
   const item = sniffResultCache.get(key);
   if (!item) return null;
-  if (Date.now() - item.time > SNIFF_RESULT_CACHE_TTL) {
+  if (!completeSniffResult(item.signals) || Date.now() - item.time > SNIFF_RESULT_CACHE_TTL) {
     sniffResultCache.delete(key);
     return null;
   }
@@ -4104,6 +4188,10 @@ function getCachedSniffResult(key) {
 
 function setCachedSniffResult(key, state) {
   if (!key || !state?.signals) return;
+  if (!completeSniffResult(state.signals)) {
+    if (sniffResultCache.delete(key)) persistSniffResultCache().catch(() => {});
+    return;
+  }
   sniffResultCache.set(key, {
     time: Date.now(),
     signals: state.signals,
@@ -4123,7 +4211,7 @@ async function restorePersistedSniffCache() {
     if (!Array.isArray(entries)) return;
     const now = Date.now();
     for (const entry of entries) {
-      if (!entry?.key || !entry?.signals?.url || !Array.isArray(entry.findings)) continue;
+      if (!entry?.key || !entry?.signals?.url || !completeSniffResult(entry.signals) || !Array.isArray(entry.findings)) continue;
       if (now - Number(entry.time || 0) > SNIFF_RESULT_CACHE_TTL) continue;
       sniffResultCache.set(entry.key, {
         time: Number(entry.time || now),
@@ -4260,6 +4348,8 @@ async function clearScripts() {
 }
 
 async function clearAllRecords() {
+  recordRevision++;
+  beianRevision++;
   setActiveActionButton(els.clear);
   await chrome.runtime.sendMessage({ type: 'CLEAR_SCRIPTS', tabId: currentTabId });
   scripts = [];
@@ -4269,7 +4359,7 @@ async function clearAllRecords() {
   beianApiCache.clear();
   await Promise.all([
     chrome.storage.local.remove(SNIFF_RESULT_CACHE_STORAGE_KEY).catch(() => {}),
-    clearPersistedBeianApiCache()
+    queueBeianWrite(clearPersistedBeianApiCache)
   ]);
   els.sniffSummary.innerHTML = '';
   els.sniffResults.innerHTML = '<div class="empty visible">已清空网站嗅探结果，请点击“刷新全部”重新分析。</div>';
@@ -4294,7 +4384,7 @@ async function clearAllRecords() {
     els.beianPanel.hidden = true;
     setAssetListVisible(true);
   }
-  setStatus('已清空当前标签页插件记录');
+  setStatus('已清空当前标签页资产及所有站点的嗅探和备案缓存');
 }
 
 async function viewScript(s) {

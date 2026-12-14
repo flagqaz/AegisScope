@@ -9,7 +9,11 @@ function createZip(files, type = 'application/zip') {
   for (const file of files) {
     const nameBytes = new TextEncoder().encode(file.name);
     const data = file.data;
-    const crc = crc32(data);
+    const size = data.size ?? data.byteLength;
+    const crc = file.crc ?? crc32(data);
+    if (nameBytes.length > 65535 || offset + 30 + nameBytes.length + size >= 0xffffffff) {
+      throw new Error('文件名或总大小超出 ZIP 格式限制，请分批保存');
+    }
 
     const local = new Uint8Array(30 + nameBytes.length);
     const lv = new DataView(local.buffer);
@@ -20,8 +24,8 @@ function createZip(files, type = 'application/zip') {
     lv.setUint16(10, time, true);
     lv.setUint16(12, date, true);
     lv.setUint32(14, crc, true);
-    lv.setUint32(18, data.length, true);
-    lv.setUint32(22, data.length, true);
+    lv.setUint32(18, size, true);
+    lv.setUint32(22, size, true);
     lv.setUint16(26, nameBytes.length, true);
     local.set(nameBytes, 30);
     localParts.push(local, data);
@@ -36,14 +40,14 @@ function createZip(files, type = 'application/zip') {
     cv.setUint16(12, time, true);
     cv.setUint16(14, date, true);
     cv.setUint32(16, crc, true);
-    cv.setUint32(20, data.length, true);
-    cv.setUint32(24, data.length, true);
+    cv.setUint32(20, size, true);
+    cv.setUint32(24, size, true);
     cv.setUint16(28, nameBytes.length, true);
     cv.setUint32(42, offset, true);
     central.set(nameBytes, 46);
     centralParts.push(central);
 
-    offset += local.length + data.length;
+    offset += local.length + size;
   }
 
   const centralSize = centralParts.reduce((sum, p) => sum + p.length, 0);
@@ -58,7 +62,8 @@ function createZip(files, type = 'application/zip') {
   return new Blob([...localParts, ...centralParts, end], { type });
 }
 
-function crc32(data) {
+// Pass the previous checksum to continue with another chunk.
+function crc32(data, previous = 0) {
   if (!crc32.table) {
     crc32.table = new Uint32Array(256);
     for (let i = 0; i < 256; i++) {
@@ -67,7 +72,7 @@ function crc32(data) {
       crc32.table[i] = c >>> 0;
     }
   }
-  let crc = 0xffffffff;
+  let crc = previous ^ 0xffffffff;
   for (let i = 0; i < data.length; i++) crc = crc32.table[(crc ^ data[i]) & 0xff] ^ (crc >>> 8);
   return (crc ^ 0xffffffff) >>> 0;
 }

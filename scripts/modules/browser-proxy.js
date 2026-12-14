@@ -2,6 +2,7 @@ const browserProxyPanel = (() => {
   const byId = id => document.getElementById('proxy' + id);
   const toolField = byId('ToolField'), custom = byId('Custom'), scheme = byId('Scheme');
   const group = byId('Group');
+  const yakitPorts = byId('YakitPorts');
   const groups = {
     intercept: { burp: 'Burp', yakit: 'Yakit' },
     client: { clash: 'Clash', shadowrocket: 'Shadowrocket' },
@@ -87,6 +88,10 @@ const browserProxyPanel = (() => {
       input.required = credentials;
       input.disabled = busy || !credentials;
     }
+    yakitPorts.hidden = selectedTool !== 'yakit';
+    for (const button of yakitPorts.querySelectorAll('button')) {
+      button.setAttribute('aria-pressed', String(button.value === port.value));
+    }
     custom.disabled = busy;
     scheme.disabled = ['burp', 'yakit'].includes(selectedTool);
     toolField.disabled = busy;
@@ -111,7 +116,7 @@ const browserProxyPanel = (() => {
       if (Object.hasOwn(profiles, lastPreset)) selectTool(lastPreset);
       showProfile();
     }
-    if (!settings) throw new Error('当前无法使用代理接口。请在扩展管理页重新加载 V2.3.10，并确认浏览器已授予代理权限。');
+    if (!settings) throw new Error('当前无法使用代理接口。请在扩展管理页重新加载 V2.3.11，并确认浏览器已授予代理权限。');
     const state = await settings.get({ incognito: false });
     level = state.levelOfControl;
     const server = state.value?.rules?.singleProxy;
@@ -258,6 +263,12 @@ const browserProxyPanel = (() => {
     } finally { busy = false; controls(); }
   }
 
+  yakitPorts.addEventListener('click', event => {
+    const button = event.target.closest('button');
+    if (!button || busy || selectedTool !== 'yakit' || port.value === button.value) return;
+    port.value = button.value;
+    port.dispatchEvent(new Event('input', { bubbles: true }));
+  });
   custom.addEventListener('input', () => {
     resetAuth();
     controls();

@@ -618,6 +618,26 @@
     verifyingIds: new Set()
   };
   const activeRequests = new Set();
+  function newProgress(status = '未开始') {
+    return { status, startedAt: null, finishedAt: null, processed: 0, total: 0, limited: false };
+  }
+  let progress = newProgress();
+  let renderTimer = null;
+
+  function scheduleRender() {
+    if (renderTimer !== null) return;
+    renderTimer = setTimeout(renderAll, 120);
+  }
+
+  function reportProgress() {
+    return {
+      ...progress,
+      remaining: Math.max(0, progress.total - progress.processed),
+      failed: state.resourceErrors.length,
+      complete: progress.status === '已完成',
+      batchStatus: els.apiStatus.textContent
+    };
+  }
 
   async function syncAuditTarget(rejectChanged = false) {
     const tab = await chrome.tabs.get(targetTabId);
@@ -626,6 +646,8 @@
     state.baseUrl = tab.url;state.origin = new URL(tab.url).origin;
     els.origin.textContent = tab.url;
     if (changed) {
+      els.exportJson.disabled = els.exportMd.disabled = true;
+      progress = newProgress();
       state.files = [];state.apis.clear();state.findings = [];state.apiTests = [];state._seen = new Set();
       state.inventory = []; state.routes.clear();
       state.resourceErrors = [];
@@ -639,6 +661,7 @@
   els.stop.addEventListener('click', () => {
     state.stopped = true;
     for (const controller of activeRequests) controller.abort();
+    if (progress.status === '进行中') progress.status = '正在停止';
     setProgress(state.running ? '正在停止...' : '已停止');
   });
   els.exportJson.addEventListener('click', exportJson);
@@ -653,6 +676,7 @@
   });
   els.severity.addEventListener('change', renderFindings);
 
+  els.exportJson.disabled = els.exportMd.disabled = true;
   init().catch(() => {
     setProgress('无法读取目标页面。请在需要审计的 HTTP 或 HTTPS 网页上打开玄镜，再点击「漏洞审计」。', true);
     els.riskLevel.textContent = '未开始';
@@ -674,9 +698,12 @@
   async function runAudit() {
     if (state.running) return;
     state.running = true;
+    state.stopped = false;
+    els.exportJson.disabled = els.exportMd.disabled = true;
+    const startedAt = new Date().toISOString();
     try {
       await syncAuditTarget();
-      state.stopped = false;
+      progress = { ...newProgress('进行中'), startedAt };
       state.files = [];
       state.apis = new Map();
       state.resourceErrors = [];
@@ -697,9 +724,11 @@
       const enqueue = (item) => {
         if (!item?.url) return;
         const key = item.inline ? `inline:${item.url}` : item.url;
-        if (seen.has(key) || queue.length >= 700) return;
+        if (seen.has(key)) return;
+        if (queue.length >= 700) { progress.limited = true; return; }
         seen.add(key);
         queue.push(item);
+        progress.total = queue.length;
       };
 
       enqueue({ url: `[page] ${initial.url}`, inline: true, content: initial.html || '', depth: 0, kind: 'document' });
@@ -724,8 +753,9 @@
               .finally(() => {
                 done++;
                 active--;
+                progress.processed = done;
                 setProgress(`源码审计 ${done}/${queue.length}`);
-                renderAll();
+                scheduleRender();
                 if (cursor >= queue.length && active === 0) resolve();
                 else pump();
               });
@@ -740,13 +770,16 @@
           body: getApiBody()
         });
       }
-      updateScore();
-      renderAll();
-      setProgress(state.stopped ? '已停止' : '完成');
+      progress.status = state.stopped ? '已停止' : (progress.limited || state.resourceErrors.length) ? '部分完成' : '已完成';
+      setProgress(progress.status);
     } catch (err) {
+      if (progress.startedAt === startedAt) progress.status = '执行失败';
       setProgress(`审计失败，可重新开始：${err?.message || String(err)}`, true);
     } finally {
+      if (progress.startedAt === startedAt) progress.finishedAt = new Date().toISOString();
       state.running = false;
+      els.exportJson.disabled = els.exportMd.disabled = !progress.finishedAt;
+      renderAll();
     }
   }
 
@@ -954,6 +987,7 @@
       return;
     }
     state.running = true;
+    els.exportJson.disabled = els.exportMd.disabled = true;
     try {
       await syncAuditTarget(true);
       const concurrency = clamp(Number(els.concurrency.value || 4), 1, 8);
@@ -962,7 +996,11 @@
       renderAll();
       setProgress(status);
     } catch (error) { setProgress(error.message || String(error), true); }
-    finally { state.running = false; }
+    finally {
+      state.running = false;
+      els.exportJson.disabled = els.exportMd.disabled = !progress.finishedAt;
+      renderAll();
+    }
   }
 
   function getSelectedApiMethods() {
@@ -1014,7 +1052,7 @@
               done++;
               active--;
               els.apiStatus.textContent = `${done}/${endpoints.length}`;
-              renderAll();
+              scheduleRender();
               if (cursor >= endpoints.length && active === 0) resolve();
               else pump();
             });
@@ -1198,6 +1236,8 @@
   }
 
   function renderAll() {
+    clearTimeout(renderTimer);
+    renderTimer = null;
     updateScore();
     els.riskLevel.textContent = auditRiskLabel();
     els.riskScore.textContent = `风险分 ${state.score}`;
@@ -1215,12 +1255,16 @@
     document.getElementById('inventorySummary').textContent = `源码请求调用 ${entries} 处 · 路由线索 ${state.routes.size} 条 · 调用解析受限 ${skipped} 项`;
     const inventoryView = document.getElementById('requestInventory');
     if (inventoryView.parentElement.open) renderInventory();
+    const listPositions = [els.findings, els.apis].map(list => [list, list.scrollTop, list.scrollLeft]);
     renderFindings();
     renderApis();
+    for (const [list, top, left] of listPositions) {
+      if (top || left) list.scrollTo(left, top);
+    }
   }
 
   function auditRiskLabel() {
-    return !state.score && state.resourceErrors.length ? '覆盖不完整' : riskLevel(state.score);
+    return !state.score && (progress.status !== '已完成' || state.resourceErrors.length) ? '覆盖不完整' : riskLevel(state.score);
   }
 
   function renderResourceErrors() {
@@ -1238,6 +1282,28 @@
     document.getElementById('requestInventory').textContent = lines.join('\n') || '暂无源码调用或路由线索';
   }
 
+  // Retain user choices and expanded details across background refreshes.
+  function rememberList(container) {
+    const rows = new Map();
+    for (const row of container.children) {
+      if (row.rowKey == null) continue;
+      rows.set(row.rowKey, {
+        method: row.querySelector('select')?.value,
+        expanded: Array.from(row.querySelectorAll('details'), detail => detail.open)
+      });
+    }
+    return (node, key) => {
+      node.rowKey = key;
+      const saved = rows.get(key);
+      if (!saved) return;
+      const select = node.querySelector('select');
+      if (select && !select.disabled && saved.method) select.value = saved.method;
+      node.querySelectorAll('details').forEach((detail, i) => {
+        if (i < saved.expanded.length) detail.open = saved.expanded[i];
+      });
+    };
+  }
+
   function renderFindings() {
     const keyword = els.search.value.trim().toLowerCase();
     const sev = els.severity.value;
@@ -1248,6 +1314,7 @@
     els.findingMatches.textContent = keyword || sev !== 'all'
       ? `匹配 ${list.length} / ${state.findings.length} 条`
       : `共 ${list.length} 条`;
+    const restore = rememberList(els.findings);
     els.findings.innerHTML = '';
     if (!list.length) {
       els.findings.innerHTML = state.findings.length
@@ -1295,6 +1362,7 @@
           renderAll();
         });
       });
+      restore(node, f.id);
       els.findings.appendChild(node);
     }
   }
@@ -1360,6 +1428,7 @@
         Number(b.sensitive) - Number(a.sensitive) || b.count - a.count)
       .slice(0, 260);
     els.apiShown.textContent = apis.length < state.apis.size ? `显示 ${apis.length} / ${state.apis.size} 个接口` : '';
+    const restore = rememberList(els.apis);
     els.apis.innerHTML = '';
     if (!apis.length) {
       els.apis.innerHTML = '<div class="api"><div class="method">No API</div><div class="meta">尚未提取到接口资产。</div></div>';
@@ -1388,6 +1457,7 @@
         const method = node.querySelector('.manual-method')?.value || 'GET';
         runSingleApiTest(api.url, method);
       });
+      restore(node, api.url);
       els.apis.appendChild(node);
     }
   }
@@ -2012,6 +2082,11 @@
       '# 玄镜 AegisScope 漏洞审计报告',
       `- 目标: ${r.origin}`,
       `- 时间: ${new Date(r.exportedAt).toLocaleString()}`,
+      `- 源码审计状态: ${r.progress.status}（${r.progress.complete ? '本轮已完成' : '结果不完整'}）`,
+      `- 开始: ${r.progress.startedAt || '未开始'} · 结束: ${r.progress.finishedAt || '未结束'}`,
+      `- 已处理: ${r.progress.processed}/${r.progress.total} · 队列剩余: ${r.progress.remaining} · 失败: ${r.progress.failed}`,
+      `- 批量测试: ${r.progress.batchStatus}`,
+      ...(r.progress.limited ? ['- 已达到资源数量上限，部分资源未进入队列。'] : []),
       `- 风险: ${r.level} (score=${r.score})`,
       `- 代码文件: ${r.files.length}`,
       `- API: ${r.apis.length}`,
@@ -2065,6 +2140,7 @@
       origin: state.baseUrl,
       exportedAt: new Date().toISOString(),
       level: auditRiskLabel(),
+      progress: reportProgress(),
       resourceErrors: state.resourceErrors,
       score: state.score,
       files: state.files,

@@ -1,6 +1,8 @@
 // Executed in the target document's isolated world.
 function inspectPage(action, options) {
-  if (location.origin !== options.origin) throw new Error('目标站点已变化，请重新打开采集窗口');
+  if(location.origin!==options.origin || (options.expectedUrl && options.expectedUrl!==location.href)){
+    return {changed:true};
+  }
   function selector(el) {
     const parts = [];
     while (el && el !== document.documentElement) {
@@ -65,7 +67,7 @@ function inspectPage(action, options) {
       const kind=tag==='tr'?'表格':'列表';
       const sample=first.innerText.trim().replace(/\s+/g,' ');
       const title=parent.getAttribute('aria-label') || parent.closest('table')?.caption?.innerText || sample;
-      return {path:selector(parent),tag,label:kind+' · '+count+' 行 · '+(title.length>22?title.slice(0,22)+'…':title)};
+      return {url:location.href,path:selector(parent),tag,label:kind+' · '+count+' 行 · '+(title.length>22?title.slice(0,22)+'…':title)};
     });
   }
   const controlSelector='button,a,[role="button"]';
@@ -98,7 +100,7 @@ function inspectPage(action, options) {
     });
   }
   const region = document.querySelector(options.area.path);
-  if (!region) throw new Error('页面上暂未找到所选区域');
+  if (!region) return {missing:true};
   if (action === 'next') {
     const picked=options.next;
     const scope=document.querySelector(picked.scope);
@@ -109,8 +111,10 @@ function inspectPage(action, options) {
     if(matches.length!==1) return matches.length?'ambiguous':'missing';
     const el=matches[0];
     if(el.closest(':disabled,[aria-disabled="true"],.disabled,.is-disabled') || getComputedStyle(el).pointerEvents==='none') return 'disabled';
+    const href=el.closest('a[href]')?.href;
+    const destination=href && /^https?:/.test(href) && href.split('#')[0]!==location.href.split('#')[0] ? href : '';
     el.click();
-    return 'clicked';
+    return {clicked:true,destination};
   }
   if (action === 'scroll' || action === 'scrollState') {
     let el=region;
@@ -200,18 +204,50 @@ function inspectPage(action, options) {
     if(/^\d{4}[-/]\d{1,2}[-/]\d{1,2}(?:[ T]\d{2}:\d{2}(?::\d{2})?)?$/.test(value)) return ['日期文本',value];
     return ['未标注文本（原序）',value];
   }
-  const table=region.closest('table');
+  // Count spans in physical rows, including any hidden rows. Keep one row group at a time.
+  function expandRow(row, spans, rowIndex) {
+    const cells=[];
+    for(const [index,span] of spans){
+      if(span.end<=rowIndex) spans.delete(index);
+      else cells[index]=span.cell;
+    }
+    let column=0;
+    for(const cell of row.cells){
+      while(cells[column]) column++;
+      const end=cell.rowSpan===0 ? Infinity : rowIndex+cell.rowSpan;
+      for(let n=0;n<cell.colSpan;n++){
+        cells[column]=cell;
+        if(end>rowIndex+1) spans.set(column,{cell,end});
+        column++;
+      }
+    }
+    return cells;
+  }
+  const table=options.area.tag==='tr' ? region.closest('table') : null;
   const firstRow=table?.rows[0];
-  const headings=Array.from(table?.tHead?.rows || []).at(-1) ||
-    (firstRow?.cells.length && Array.from(firstRow.cells).every(c=>c.tagName==='TH') ? firstRow : null);
-  const headers=headings?.cells;
+  const headings=Array.from(table?.tHead?.rows || []);
+  if(!headings.length && firstRow?.cells.length && Array.from(firstRow.cells).every(c=>c.tagName==='TH')){
+    headings.push(firstRow);
+  }
+  const labels=[], headerSpans=new Map();
+  headings.forEach((row,i)=>{
+    expandRow(row,headerSpans,i).forEach((cell,column)=>{
+      const parts=labels[column] ||= [];
+      const text=cell.innerText.trim();
+      if(text && parts.at(-1)!==text) parts.push(text);
+    });
+  });
+  const headers=labels.map(parts=>parts.join(' / '));
+  const spans=new Map();
+  let rowIndex=0;
   for(const row of region.children) {
-    if(row.localName !== options.area.tag || !dataRow(row)) continue;
+    if(row.localName!==options.area.tag) continue;
+    const cells=row.localName==='tr' ? expandRow(row,spans,rowIndex++) : [row];
+    if(!dataRow(row)) continue;
     const values=Object.create(null);
-    const cells=row.localName === 'tr' ? Array.from(row.cells) : Array.from(row.children);
     const usedFields=new Set();
-    (cells.length && row.localName==='tr' ? cells : [row]).forEach((cell,index)=>{
-      const base=headers?.[index]?.innerText.trim() || (row.localName==='tr'?'列 '+(index+1):'文本');
+    cells.forEach((cell,index)=>{
+      const base=headers[index] || (row.localName==='tr'?'列 '+(index+1):'文本');
       let field=base,occurrence=1;
       while(usedFields.has(field) || Object.hasOwn(values,field)) field=base+' ('+(++occurrence)+')';
       usedFields.add(field);
@@ -240,12 +276,14 @@ function inspectPage(action, options) {
     });
     if(Object.keys(values).length) result.push(Object.entries(values));
   }
-  return result;
+  return {url:location.href,rows:result,headers:JSON.stringify(headers)};
 }
 
 const $=id=>document.getElementById(id);
 const tabId=Number(new URLSearchParams(location.search).get('tabId'));
 let origin='', areas=[], next=null, rows=[], seen=new Set(), columns=[], hidden=new Set(), names=new Map();
+const originalNames=new Map();
+let exporting=false;
 let running=false, busy=false, batches=0, stopping=false;
 let lastAdded=0,elapsedMs=0,startedAt=0;
 const widths=new Map();
@@ -257,14 +295,77 @@ function wait(ms){
     finishWait=done;
   });
 }
+let selectedArea=-1, previewKeys=null;
 let outline=null,outlineDocument='';
+let sourceUrl='',closed=false,canRead=false,notice='',revision=0;
+let paging=null;
+let tableHeaders='';
+// A click can lead to a full document load or an in-place update. Bind a changed
+// address to that single transition instead of accepting any same-site URL.
+function matchesPage(url){
+  if(!paging) return url===sourceUrl;
+  if(url===paging.from) return !paging.arrived;
+  if(paging.destination && url!==paging.destination) return false;
+  paging.destination=url;
+  paging.arrived=true;
+  return true;
+}
+function invalidate(message){
+  revision++;
+  canRead=false;
+  next=null;
+  paging=null;
+  stopping=true;
+  finishWait?.();
+  clearOutline();
+  notice=message+(rows.length?' 已保留数据，可继续导出。':'');
+  status(notice);
+  controls();
+}
+function changedPage(){
+  invalidate('目标页面已变化，请重新识别。');
+}
+chrome.tabs.onRemoved.addListener(id=>{
+  if(id!==tabId) return;
+  closed=true;
+  invalidate('目标网页已关闭，请从新页面重新打开采集窗口。');
+});
+chrome.tabs.onUpdated.addListener((id,change,tab)=>{
+  if(id!==tabId || closed || !origin || (!change.url && change.status!=='loading')) return;
+  const url=change.url || tab.pendingUrl || tab.url;
+  if(!url) return;
+  $('source').textContent=url;
+  if(new URL(url).origin!==origin){
+    invalidate('目标站点已变化，请重新打开采集窗口。');
+  } else if(canRead && (!matchesPage(url) || (!paging && change.status==='loading'))){
+    changedPage();
+  }
+});
 function clearOutline(){outline?.disconnect();outline=null;}
 window.addEventListener('pagehide',clearOutline);
 async function page(action, extra={}) {
-  const args={origin,area:areas[$('area').selectedIndex] || null,next,...extra};
+  const ticket=revision;
+  const area=extra.area || areas[selectedArea];
+  const expectedUrl=action==='find' || paging ? '' : extra.highlight ? area.url : sourceUrl;
+  const args={origin,area,next,expectedUrl,...extra};
   const [response]=await chrome.scripting.executeScript({target:{tabId},func:inspectPage,args:[action,args]});
-  if (response?.result==null && action!=='pick') throw new Error('目标页无法读取或页面已变化');
+  if(ticket!==revision || closed) throw new Error(notice);
+  const value=response?.result;
+  if(value?.changed || (!paging && !extra.highlight && action!=='find' && outlineDocument && response?.documentId!==outlineDocument)){
+    changedPage();
+    throw new Error(notice);
+  }
+  if(value?.missing){
+    if(!extra.highlight && !paging && !running) invalidate('所选区域已失效，请重新识别。');
+    throw new Error('页面上暂未找到所选区域');
+  }
+  if(value==null && action!=='pick') throw new Error('目标页无法读取或页面已变化');
   if(action==='read'){
+    if(!extra.highlight && (!matchesPage(value.url) || (value.rows.length && value.headers!==tableHeaders))){
+      changedPage();
+      throw new Error(notice);
+    }
+    if(extra.highlight && !value.rows.length) throw new Error('所选区域暂无可读取数据');
     if(!outline || outlineDocument!==response.documentId){
       clearOutline();
       outlineDocument=response.documentId;
@@ -273,19 +374,29 @@ async function page(action, extra={}) {
       port.onDisconnect.addListener(()=>{if(outline===port) outline=null;});
     }
     outline.postMessage(args.area);
+    if(extra.highlight) tableHeaders=value.headers;
+    sourceUrl=value.url;
+    $('source').textContent=sourceUrl;
+    for(const item of areas) item.url=sourceUrl;
+    return value.rows;
   }
   return response?.result;
 }
-function status(message){$('status').textContent=message;}
+function status(message){$('status').textContent=notice || message;}
 function controls(){
   for(const id of ['area','refresh','pick','mode','delay','timeout']) $(id).disabled=busy || running;
-  $('pick').disabled ||= $('mode').value==='scroll' || !areas.length;
+  $('refresh').disabled ||= closed;
+  $('area').disabled ||= !canRead;
+  $('pick').disabled ||= !canRead || $('mode').value==='scroll' || !areas.length;
   $('pageInterval').disabled=busy || running || $('mode').value==='scroll';
-  $('start').disabled=busy || running || !areas.length || ($('mode').value==='next' && !next);
-  $('stop').disabled=!running;
-  for(const id of ['copy','xlsx','csv']) $(id).disabled=!rows.length || !columns.some(k=>!hidden.has(k));
+  $('start').disabled=busy || running || !canRead || !areas.length || ($('mode').value==='next' && !next);
+  $('stop').disabled=!running || !canRead;
+  for(const id of ['copy','xlsx','csv']) $(id).disabled=exporting || !rows.length || !columns.some(k=>!hidden.has(k));
 }
 function clear(){
+  previewKeys=null;
+  originalNames.clear();
+  if(!exporting) $('exportStatus').hidden=true;
   rows=[];seen.clear();columns=[];hidden.clear();names.clear();widths.clear();batches=0;lastAdded=0;elapsedMs=0;
 }
 function columnLabel(key){
@@ -313,7 +424,8 @@ function append(batch){
       columns.push(key);
       const base=areas[$('area').selectedIndex]?.tag==='tr'?key:columnLabel(key);
       let label=base, suffix=1;
-      while([...names.values()].includes(label)) label=base+' ('+(++suffix)+')';
+      while([...originalNames.values()].includes(label) || [...names.values()].includes(label)) label=base+' ('+(++suffix)+')';
+      originalNames.set(key,label);
       names.set(key,label);
     }
   }
@@ -323,28 +435,36 @@ function append(batch){
 function render(){
   const keys=columns.filter(k=>!hidden.has(k));
   const head=document.querySelector('thead'), body=document.querySelector('tbody');
-  head.replaceChildren();body.replaceChildren();
-  const tr=head.insertRow();
-  for(const k of keys){
-    const th=document.createElement('th'),input=document.createElement('input'),btn=document.createElement('button');
-    input.value=names.get(k)||k; input.title='修改列名';input.onchange=()=>names.set(k,input.value.trim()||k);
-    btn.textContent='×';btn.title='隐藏此列';btn.onclick=()=>{hidden.add(k);render();};
-    const grip=document.createElement('button');
-    grip.className='resize';grip.textContent='↔';grip.title='拖动调整列宽，或用左右方向键微调';
-    input.style.width=(widths.get(k)||130)+'px';
-    const resize=w=>{const width=Math.min(800,Math.max(64,w));widths.set(k,width);input.style.width=width+'px';};
-    grip.onpointerdown=e=>{
-      const left=e.clientX,initial=parseFloat(input.style.width);
-      grip.setPointerCapture(e.pointerId);
-      grip.onpointermove=ev=>resize(initial+ev.clientX-left);
-      grip.onlostpointercapture=()=>{grip.onpointermove=null;};
-    };
-    grip.onkeydown=e=>{
-      if(['ArrowLeft','ArrowRight'].includes(e.key)){e.preventDefault();resize(parseFloat(input.style.width)+(e.key==='ArrowRight'?12:-12));}
-    };
-    th.append(input,btn,grip);tr.append(th);
+  const signature=JSON.stringify(keys);
+  if(previewKeys!==signature){
+    previewKeys=signature;
+    head.replaceChildren();body.replaceChildren();
+    const tr=head.insertRow();
+    for(const k of keys){
+      const th=document.createElement('th'),input=document.createElement('input'),btn=document.createElement('button');
+      input.value=names.get(k)||k; input.title='修改列名';input.onchange=()=>{
+        input.value=input.value.trim() || originalNames.get(k) || k;
+        names.set(k,input.value);
+      };
+      btn.textContent='×';btn.title='隐藏此列';btn.onclick=()=>{hidden.add(k);render();};
+      const grip=document.createElement('button');
+      grip.className='resize';grip.textContent='↔';grip.title='拖动调整列宽，或用左右方向键微调';
+      input.style.width=(widths.get(k)||130)+'px';
+      const resize=w=>{const width=Math.min(800,Math.max(64,w));widths.set(k,width);input.style.width=width+'px';};
+      grip.onpointerdown=e=>{
+        const left=e.clientX,initial=parseFloat(input.style.width);
+        grip.setPointerCapture(e.pointerId);
+        grip.onpointermove=ev=>resize(initial+ev.clientX-left);
+        grip.onlostpointercapture=()=>{grip.onpointermove=null;};
+      };
+      grip.onkeydown=e=>{
+        if(['ArrowLeft','ArrowRight'].includes(e.key)){e.preventDefault();resize(parseFloat(input.style.width)+(e.key==='ArrowRight'?12:-12));}
+      };
+      th.append(input,btn,grip);tr.append(th);
+    }
   }
-  for(const row of rows.slice(0,1000)){
+  // Rows are append-only until clear(). The export always uses the full data.
+  for(const row of rows.slice(body.rows.length,1000)){
     const tr=body.insertRow();
     for(const k of keys){
       const preview=document.createElement('div');
@@ -358,16 +478,37 @@ function render(){
   $('stats').textContent='共 '+rows.length+' 行 · '+keys.length+' 列 · '+batches+' 批 · 最近新增 '+lastAdded+' 行 · 耗时 '+seconds+' 秒'+(rows.length>1000?' · 预览前 1000 行':'');
   controls();
 }
-async function loadArea(){
-  const batch=await page('read',{highlight:true});
+async function loadArea(candidates=areas,index=$('area').selectedIndex){
+  const area=candidates[index];
+  let batch;
+  try {
+    batch=await page('read',{area,highlight:true});
+    if(!Array.isArray(batch)) throw new Error('无法读取所选区域');
+  } catch(error) {
+    $('area').selectedIndex=selectedArea;
+    throw new Error(friendlyError(error)+(selectedArea>=0?'，已保留原区域和数据。':''));
+  }
+  if(candidates!==areas){
+    $('area').replaceChildren(...candidates.map((a,i)=>new Option(a.label,String(i))));
+    areas=candidates;
+  }
+  $('area').selectedIndex=selectedArea=index;
+  canRead=true;notice='';
   clear();next=null;append(batch);render();status('已读取当前区域。');
 }
 async function refresh(){
-  const found=await page('find');
-  areas=found;$('area').replaceChildren(...found.map((a,i)=>new Option(a.label,String(i))));
-  if(found.length) await loadArea(); else {clearOutline();clear();next=null;render();status('当前页面未找到可提取的表格或重复列表。');}
+  if(closed) return;
+  notice='';
+  try {
+    const found=await page('find');
+    if(found.length) return await loadArea(found,0);
+    invalidate('当前页面未找到可提取的表格或重复列表，请重新识别。');
+  } catch(error) {
+    if(!closed && !notice) invalidate(friendlyError(error)+' 请重新识别。');
+  }
 }
 async function crawl(){
+  if(!canRead || closed) return;
   const min=Number($('delay').value)*1000,max=Number($('timeout').value)*1000;
   const interval=$('mode').value==='next'?$('pageInterval').valueAsNumber*1000:0;
   if(!Number.isFinite(interval)||interval<0) throw new Error('翻页间隔请填写大于或等于 0 的秒数。');
@@ -375,8 +516,10 @@ async function crawl(){
   if(!Number.isFinite(min)||!Number.isFinite(max)||min<200||max<min) throw new Error('最短等待至少 0.2 秒，最长等待应大于或等于最短等待。');
   running=true;stopping=false;startedAt=performance.now();controls();
   try {
-    // A page requested before Stop may have finished loading in the meantime.
-    if(append(await page('read'))) render();
+    // Re-read the bound document before continuing from an earlier stop.
+    const initial=await page('read');
+    if(stopping) return;
+    if(append(initial)) render();
     while(!stopping){
       status('采集中，已收集 '+rows.length+' 行…');
       const scrolling=$('mode').value==='scroll';
@@ -391,9 +534,23 @@ async function crawl(){
         if(stopping) break;
         const deadline=Date.now()+max;
         do {
-          before=await page('next');
-          if(before==='clicked') nextClickAt=performance.now()+interval;
-          if(before==='clicked' || stopping) break;
+          // Only an explicit next-page click may carry rows across a navigation.
+          paging={from:sourceUrl,destination:'',arrived:false};
+          const click=await page('next',{expectedUrl:sourceUrl});
+          if(click.clicked){
+            if(click.destination && paging.arrived && paging.destination!==click.destination){
+              changedPage();
+              return;
+            }
+            if(click.destination) paging.destination=click.destination;
+            before='clicked';
+            nextClickAt=performance.now()+interval;
+            break;
+          }
+          if(paging.arrived) {changedPage();return;}
+          paging=null;
+          before=click;
+          if(stopping) break;
           const remaining=deadline-Date.now();
           if(remaining<=0) break;
           status('等待分页栏更新…');
@@ -416,6 +573,7 @@ async function crawl(){
             const batch=await page('read');
             if(stopping) break;
             added=append(batch);
+            if(added) paging=null;
             if(scrolling && !added){
               const pos=await page('scrollState');
               canAdvance=!pos.windowed && pos.remaining>1 && (pos.top>before.top || pos.remaining>before.remaining);
@@ -430,7 +588,9 @@ async function crawl(){
       if(!added && !canAdvance && !stopping){status('等待结束，未发现新行。已有数据可继续导出。');return;}
     }
     status('已停止采集。');
-  }finally{elapsedMs+=performance.now()-startedAt;startedAt=0;running=false;render();}
+  }catch(error){
+    if(!closed && !notice && !stopping) invalidate(friendlyError(error)+' 请重新识别。');
+  }finally{paging=null;elapsedMs+=performance.now()-startedAt;startedAt=0;running=false;render();}
 }
 function delimited(matrix,delimiter){
   return matrix.map(row=>row.map(value=>{
@@ -440,7 +600,21 @@ function delimited(matrix,delimiter){
     return text;
   }).join(delimiter)).join('\r\n');
 }
-function workbook(matrix){
+function exportStatus(text){
+  const label=$('exportStatus');
+  label.textContent=text;
+  label.hidden=false;
+}
+function friendlyError(error){
+  const reason=error?.message || String(error);
+  if(/cancel|取消|AbortError/i.test(reason)) return '操作已取消。';
+  if(/clipboard|NotAllowedError/i.test(reason)) return '无法访问剪贴板，请切回采集窗口后重试。';
+  if(/No tab with id|tab was closed/i.test(reason)) return '目标网页已关闭。';
+  if(/cannot access|permission|not allowed/i.test(reason)) return '浏览器限制了访问，请检查页面和扩展权限。';
+  if(/disk|space|download/i.test(reason)) return '无法下载文件，请检查保存位置和剩余空间。';
+  return /[一-鿿]/.test(reason) ? reason : '操作未完成，请检查页面状态后重试。';
+}
+async function workbook(header,keys,records){
   const xml=value=>String(value).replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]/g,'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
   const main='http://schemas.openxmlformats.org/spreadsheetml/2006/main';
   const rel='http://schemas.openxmlformats.org/officeDocument/2006/relationships';
@@ -450,24 +624,75 @@ function workbook(matrix){
     '_rels/.rels':links('officeDocument','xl/workbook.xml'),
     'xl/workbook.xml':'<workbook xmlns="'+main+'" xmlns:r="'+rel+'"><sheets><sheet name="网页数据" sheetId="1" r:id="rId1"/></sheets></workbook>',
     'xl/_rels/workbook.xml.rels':links('worksheet','worksheets/sheet1.xml'),
-    'xl/worksheets/sheet1.xml':'<worksheet xmlns="'+main+'"><sheetData>'+matrix.map(row=>'<row>'+row.map(v=>'<c t="inlineStr"><is><t xml:space="preserve">'+xml(v)+'</t></is></c>').join('')+'</row>').join('')+'</sheetData></worksheet>'
   };
-  return createZip(Object.entries(items).map(([name,content])=>({name,data:new TextEncoder().encode(content)})),
-    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  const encoder=new TextEncoder();
+  const files=Object.entries(items).map(([name,content])=>({name,data:encoder.encode(content)}));
+  const parts=[];
+  let crc=0, buffer='<worksheet xmlns="'+main+'"><sheetData>', lastYield=performance.now();
+  function flush(){
+    const bytes=encoder.encode(buffer);
+    crc=crc32(bytes,crc);
+    parts.push(new Blob([bytes]));
+    buffer='';
+  }
+  // Rows are immutable. Only serialize the selected columns for this export.
+  for(let i=0;i<=records.length;i++){
+    const row=i===0 ? header : keys.map(k=>records[i-1][k]||'');
+    buffer+='<row>'+row.map(v=>'<c t="inlineStr"><is><t xml:space="preserve">'+xml(v)+'</t></is></c>').join('')+'</row>';
+    if(buffer.length>=262144) flush();
+    if(i%64===0 && performance.now()-lastYield>=8){
+      exportStatus('正在生成 Excel，已处理 '+i+' / '+records.length+' 行…');
+      await new Promise(resolve=>setTimeout(resolve,0));
+      lastYield=performance.now();
+    }
+  }
+  buffer+='</sheetData></worksheet>';
+  flush();
+  files.push({name:'xl/worksheets/sheet1.xml',data:new Blob(parts),crc});
+  return createZip(files,'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
 }
 async function output(format){
+  if(exporting || !rows.length) return;
   const keys=columns.filter(k=>!hidden.has(k));
-  const matrix=[keys.map(k=>names.get(k)||k),...rows.map(row=>keys.map(k=>row[k]||''))];
-  if(format==='copy'){await navigator.clipboard.writeText(delimited(matrix,'\t'));status('已复制 '+rows.length+' 行。');return;}
-  const blob=format==='csv'?new Blob(['\ufeff',delimited(matrix,',')],{type:'text/csv;charset=utf-8'}):workbook(matrix);
-  const url=URL.createObjectURL(blob);
-  try{await chrome.downloads.download({url,filename:new URL(origin).hostname+'-网页数据.'+format,saveAs:true});}
-  finally{setTimeout(()=>URL.revokeObjectURL(url),60000);}
+  if(!keys.length) return;
+  exporting=true;
+  controls();
+  const label={copy:'复制',xlsx:'Excel',csv:'CSV'}[format];
+  try{
+    const header=keys.map(k=>names.get(k)||k);
+    const records=rows.slice();
+    exportStatus('正在准备'+label+'，共 '+records.length+' 行…');
+    let blob;
+    if(format==='xlsx') blob=await workbook(header,keys,records);
+    else {
+      const matrix=[header,...records.map(row=>keys.map(k=>row[k]||''))];
+      if(format==='copy'){
+        await navigator.clipboard.writeText(delimited(matrix,'\t'));
+        exportStatus('已复制 '+records.length+' 行。');
+        return;
+      }
+      blob=new Blob(['\ufeff',delimited(matrix,',')],{type:'text/csv;charset=utf-8'});
+    }
+    const url=URL.createObjectURL(blob);
+    try{
+      await chrome.downloads.download({url,filename:new URL(origin).hostname+'-网页数据.'+format,saveAs:true});
+      exportStatus(label+' 已提交下载，共 '+records.length+' 行、'+keys.length+' 列。');
+    }finally{setTimeout(()=>URL.revokeObjectURL(url),60000);}
+  }catch(error){
+    exportStatus(label+' · '+friendlyError(error));
+  }finally{
+    exporting=false;
+    controls();
+  }
 }
 async function perform(fn){
   if(busy)return;
   busy=true;controls();
-  try{await fn();}catch(err){status(err.message||String(err));}finally{busy=false;controls();}
+  try{await fn();}catch(err){
+    if(!closed && /No tab with id|tab was closed/i.test(err.message)){
+      closed=true;invalidate('目标网页已关闭，请从新页面重新打开采集窗口。');
+    }else status(friendlyError(err));
+  }finally{busy=false;controls();}
 }
 $('refresh').onclick=()=>perform(refresh);
 $('area').onchange=()=>perform(loadArea);
@@ -481,8 +706,8 @@ $('pick').onclick=()=>perform(async()=>{
 });
 $('start').onclick=()=>perform(crawl);
 $('stop').onclick=()=>{stopping=true;finishWait?.();status('正在停止…');};
-$('reset').onclick=()=>{names.clear();hidden.clear();widths.clear();render();};
-for(const format of ['xlsx','csv','copy']) $(format).onclick=()=>output(format).catch(err=>status(err.message));
+$('reset').onclick=()=>{names=new Map(originalNames);hidden.clear();widths.clear();previewKeys=null;render();};
+for(const format of ['xlsx','csv','copy']) $(format).onclick=()=>output(format);
 perform(async()=>{
   const tab=await chrome.tabs.get(tabId);
   if(!/^https?:\/\//i.test(tab.url))throw new Error('请在 HTTP 或 HTTPS 网页上打开此工具。');

@@ -31,7 +31,7 @@
         </div>
         <div class="title-stats">
           <button id="versionBadge" class="version" title="检查更新">
-            <span>V2.3.10</span>
+            <span>V2.3.11</span>
             <i id="updateDot" class="update-dot" hidden></i>
           </button>
           <span id="count" class="badge">0</span>
@@ -66,7 +66,7 @@
             <button id="uaSwitch" title="为当前标签页修改请求 User-Agent"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18v16H3zM11 10a2 2 0 1 0-4 0 2 2 0 0 0 4 0M5 17c0-5 8-5 8 0M16 9h2m-2 4h2"/></svg>UA 修改</button>
             <button id="charsetSwitch" title="为当前标签页修改页面编码"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h11M8 2v3M5 5c0 6 6 9 6 9M12 5c0 6-6 10-9 10M14 21l4-12 4 12M16 17h4"/></svg>编码修改</button>
             <button id="proxySwitch" title="配置浏览器代理"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h6v6H3zM15 14h6v6h-6zM6 10v7h9M9 7h9v7"/><circle class="proxy-light" cx="18" cy="7" r="4.5"/></svg>浏览器代理</button>
-            <button id="clear" class="danger" title="清空当前标签页插件记录"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"/></svg>清空记录</button>
+            <button id="clear" class="danger" title="清空当前标签页资产及所有站点的嗅探和备案缓存"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"/></svg>清空记录</button>
           </div>
         </section>
       </div>
@@ -128,7 +128,16 @@
         <fieldset id="proxyCustom" aria-label="连接设置" disabled>
           <label>协议<select id="proxyScheme"><option value="http">HTTP</option><option value="https">HTTPS</option><option value="socks4">SOCKS4</option><option value="socks5">SOCKS5</option></select></label>
           <label>主机<input type="text" id="proxyHost" placeholder="IP 或主机名" required></label>
-          <label>端口<input id="proxyPort" type="number" min="1" max="65535" required></label>
+          <div id="proxyPortField">
+            <div class="proxy-port-heading">
+              <label for="proxyPort">端口</label>
+              <div id="proxyYakitPorts" role="group" aria-label="Yakit 常用端口" hidden>
+                <button type="button" value="8085">8085</button>
+                <button type="button" value="8083">8083</button>
+              </div>
+            </div>
+            <input id="proxyPort" type="number" min="1" max="65535" required>
+          </div>
         </fieldset>
         <div id="proxyAuthRow">
           <label id="proxyAuthMode">代理认证<select id="proxyAuthChoice"><option value="browser">浏览器默认</option><option value="password">账号密码（Basic / Digest）</option></select></label>
@@ -321,7 +330,7 @@
       <div class="mark mini" aria-hidden="true"><img src="icons/icon48.png" alt=""></div>
       <div>
         <strong id="termsTitle" tabindex="-1" autofocus>玄镜 AegisScope 使用许可与免责声明</strong>
-        <span>V2.3.10</span>
+        <span>V2.3.11</span>
       </div>
     </div>
     <div class="terms-body" tabindex="0" role="region" aria-label="许可条款正文">
@@ -352,6 +361,7 @@
       <input id="termsAcceptCheck" type="checkbox">
       <span>我已阅读、理解并同意上述使用许可与免责声明，并承诺仅在合法授权范围内使用本插件。</span>
     </label>
+    <div id="termsError" role="alert" hidden></div>
     <div class="terms-actions">
       <button id="termsDecline" class="danger">不同意并退出</button>
       <button id="termsAgree" class="primary" disabled>同意并启用</button>
@@ -379,7 +389,7 @@
       </button>
     </div>
     <div class="save-warning">声明：代码资产中可能存在敏感信息，禁止未授权下载保存代码资产。</div>
-    <div id="saveProgress" class="save-progress">请选择提取或保存方式。</div>
+    <div id="saveProgress" role="status" class="save-progress">请选择提取或保存方式。</div>
   </dialog>
 
   <dialog id="updateDialog" class="update-dialog">
@@ -390,7 +400,7 @@
     <div class="update-body">
       <div class="update-version-row">
         <span>当前版本</span>
-        <b id="currentVersionText">V2.3.10</b>
+        <b id="currentVersionText">V2.3.11</b>
       </div>
       <div class="update-version-row">
         <span>最新版本</span>

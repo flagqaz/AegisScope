@@ -10,5 +10,5 @@
 <label title="0 表示沿用默认速度。设置后，首次及后续翻页均遵守该间隔。">翻页间隔（秒） <input id="pageInterval" type="number" min="0" step="any" value="0"></label>
 <button id="start">开始连续采集</button><button id="stop" disabled>停止</button></section>
 <section><div class="toolbar"><strong id="stats">数据预览</strong><button id="reset">重置列</button><button id="copy">复制全部</button><button id="csv">导出 CSV</button><button id="xlsx">导出 Excel</button></div>
-<p id="status" role="status">正在识别页面…</p><div class="grid"><table><thead></thead><tbody></tbody></table></div></section></main>
+<p id="status" role="status">正在识别页面…</p><p id="exportStatus" role="status" hidden></p><div class="grid"><table><thead></thead><tbody></tbody></table></div></section></main>
 <script src="../scripts/lib/zip.js"></script><script src="../scripts/pages/web-data.js"></script></body></html>

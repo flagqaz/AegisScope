@@ -49,6 +49,12 @@ body.aegis-fresh .action-row.assist-actions { grid-template-columns: repeat(7,mi
 #proxyForm:has(#proxyToolField:not([hidden])) #proxyCustom { grid-column: 1 / -1; }
 #proxyCustom { display: grid; grid-template-columns: minmax(76px, 1fr) minmax(120px, 2fr) minmax(72px, .85fr); gap: 12px; align-items: end; min-width: 0; margin: 0; padding: 0; border: 0; }
 #proxyForm input, #proxyForm select { width: 100%; min-width: 0; height: 34px; margin: 0; box-sizing: border-box; }
+#proxyPortField { min-width: 0; }
+#proxyForm .proxy-port-heading { display: flex; align-items: center; justify-content: space-between; gap: 3px; flex-wrap: wrap; margin-bottom: 5px; }
+#proxyYakitPorts:not([hidden]) { display: flex; gap: 3px; }
+#proxyForm #proxyYakitPorts button { font: 600 11px/16px system-ui; min-height: 0; min-width: 0; padding: 1px 5px; border-radius: 5px; border: 1px solid #d6e0ee; color: #3655a1; background: #f4f7ff; }
+#proxyForm #proxyYakitPorts button:hover { border-color: #356df3; }
+#proxyForm #proxyYakitPorts button[aria-pressed="true"] { background: #356df3 !important; color: #fff !important; border-color: #356df3 !important; }
 #proxyForm select { color-scheme: light; white-space: nowrap; }
 #proxyForm #proxyScheme[disabled] { appearance: none; }
 #proxyForm #proxyScheme[disabled]::picker-icon { display: none; }
