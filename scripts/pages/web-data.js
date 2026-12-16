@@ -285,6 +285,7 @@ let origin='', areas=[], next=null, rows=[], seen=new Set(), columns=[], hidden=
 const originalNames=new Map();
 let exporting=false;
 let running=false, busy=false, batches=0, stopping=false;
+let lastRead=0, batchRows=0;
 let lastAdded=0,elapsedMs=0,startedAt=0;
 const widths=new Map();
 let finishWait=null;
@@ -397,7 +398,7 @@ function clear(){
   previewKeys=null;
   originalNames.clear();
   if(!exporting) $('exportStatus').hidden=true;
-  rows=[];seen.clear();columns=[];hidden.clear();names.clear();widths.clear();batches=0;lastAdded=0;elapsedMs=0;
+  rows=[];seen.clear();columns=[];hidden.clear();names.clear();widths.clear();batches=0;lastRead=0;batchRows=0;lastAdded=0;elapsedMs=0;
 }
 function columnLabel(key){
   const parts=key.split(' / ');
@@ -429,7 +430,10 @@ function append(batch){
       names.set(key,label);
     }
   }
-  if(added){batches++;lastAdded=added;}
+  if(added){
+    batches++;lastAdded=added;
+    lastRead=batch.length;batchRows+=lastRead;
+  }
   return added;
 }
 function render(){
@@ -475,6 +479,11 @@ function render(){
     }
   }
   const seconds=Math.floor((elapsedMs+(startedAt?performance.now()-startedAt:0))/1000);
+  const summary=$('batchSummary');
+  summary.hidden=!batches;
+  summary.textContent=batches
+    ? '有新增的批次共读取 '+batchRows+' 行，整行重复 '+(batchRows-rows.length)+' 行，保留 '+rows.length+' 行。最近一批读取 '+lastRead+' 行，重复 '+(lastRead-lastAdded)+' 行。批次不等于页数。'
+    : '';
   $('stats').textContent='共 '+rows.length+' 行 · '+keys.length+' 列 · '+batches+' 批 · 最近新增 '+lastAdded+' 行 · 耗时 '+seconds+' 秒'+(rows.length>1000?' · 预览前 1000 行':'');
   controls();
 }
@@ -515,8 +524,23 @@ async function crawl(){
   let nextClickAt=performance.now()+interval;
   if(!Number.isFinite(min)||!Number.isFinite(max)||min<200||max<min) throw new Error('最短等待至少 0.2 秒，最长等待应大于或等于最短等待。');
   running=true;stopping=false;startedAt=performance.now();controls();
+  // Display only. The existing click deadline and read waits drive pagination.
+  let displayTimer;
+  function showInterval(phase){
+    clearInterval(displayTimer);
+    const update=()=>{
+      if(stopping || notice) return;
+      const seconds=Math.ceil((nextClickAt-performance.now())/1000);
+      const text=interval>0?'翻页间隔 '+interval/1000+' 秒，'+(seconds>0?'还剩 '+seconds+' 秒':'间隔已到')+'。':'';
+      status(text+phase+'，已收集 '+rows.length+' 行。');
+      if(seconds<=0) clearInterval(displayTimer);
+    };
+    if(interval>0) displayTimer=setInterval(update,1000);
+    update();
+  }
   try {
     // Re-read the bound document before continuing from an earlier stop.
+    if($('mode').value==='next') showInterval('正在读取当前页');
     const initial=await page('read');
     if(stopping) return;
     if(append(initial)) render();
@@ -526,12 +550,14 @@ async function crawl(){
       let before;
       if(scrolling) before=await page('scroll');
       else {
+        showInterval('等待翻页');
         while(!stopping && performance.now()<nextClickAt){
           const remaining=nextClickAt-performance.now();
-          status('距下次翻页约 '+Math.ceil(remaining/1000)+' 秒，已收集 '+rows.length+' 行。');
           await wait(Math.min(1000,Math.max(1,remaining)));
         }
         if(stopping) break;
+        clearInterval(displayTimer);
+        status('正在翻页…');
         const deadline=Date.now()+max;
         do {
           // Only an explicit next-page click may carry rows across a navigation.
@@ -545,6 +571,7 @@ async function crawl(){
             if(click.destination) paging.destination=click.destination;
             before='clicked';
             nextClickAt=performance.now()+interval;
+            showInterval('等待新页面数据');
             break;
           }
           if(paging.arrived) {changedPage();return;}
@@ -590,7 +617,7 @@ async function crawl(){
     status('已停止采集。');
   }catch(error){
     if(!closed && !notice && !stopping) invalidate(friendlyError(error)+' 请重新识别。');
-  }finally{paging=null;elapsedMs+=performance.now()-startedAt;startedAt=0;running=false;render();}
+  }finally{clearInterval(displayTimer);paging=null;elapsedMs+=performance.now()-startedAt;startedAt=0;running=false;render();}
 }
 function delimited(matrix,delimiter){
   return matrix.map(row=>row.map(value=>{
